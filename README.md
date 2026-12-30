@@ -66,7 +66,24 @@ if its io is still open then, and not reliably in a program that uses Ractors. I
   better. The default is 9
 * `work:` from 0 to 250, for `Bzip2.compress` and writers. How hard to try with very repetitive data before
   switching to a slower method that copes better with it. The default, 0, means 30
+* `threads:` from 1 to 256, for `Bzip2.compress` and writers. Compresses on several cores, see below. The default is 1
 * `small: true`, for readers. Uses less memory, but takes about twice as long
+
+### Compressing on several cores
+
+``` ruby
+require 'etc'
+
+Bzip2.compress data, threads: 4
+Bzip2::Writer.open('file', threads: Etc.nprocessors){ |f| f << data }
+```
+
+It's worth it from about 1 MB of data on: each thread compresses one block at a time, 900 kB at the default level. A
+writer collects a block for each thread before it compresses them. Each thread uses about 10 MB at the default level.
+
+The result is slightly larger, and it's made of several streams, as with pbzip2. The `bzip2` command and this gem read
+all of them. Some other programs, including bzip2-ruby 0.2.7, stop after the first one **without an error**, so check
+what will read the data. The result is the same for any number of threads above 1.
 
 ### Threads, Ractors and fibers
 

@@ -75,7 +75,7 @@ enum bz_release {
     BZ_OFFLOAD   /* and so do other fibers, if their scheduler can do that */
 };
 
-int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, enum bz_release release, int *raised);
+int bz_run(int (*step)(void *, int), void *arg, int action, enum bz_release release, int *raised);
 VALUE bz_current_ractor(void);
 VALUE bz_exclusive(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);
 VALUE bz_exclusive_close(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);

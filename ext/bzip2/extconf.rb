@@ -11,6 +11,10 @@ unless have_header('bzlib.h') && have_library('bz2', 'BZ2_bzDecompressInit', 'bz
         "or say where they are with --with-bz2-dir"
 end
 
+# For the threads option, which uses one thread without it
+if have_header('pthread.h') && !have_func('pthread_create', 'pthread.h')
+  have_library('pthread', 'pthread_create', 'pthread.h') && $defs.push('-DHAVE_PTHREAD_CREATE')
+end
 have_func('rb_funcallv_kw', 'ruby.h')
 have_type('rb_len_t', 'ruby.h')
 

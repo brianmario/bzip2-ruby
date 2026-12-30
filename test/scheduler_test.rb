@@ -134,6 +134,60 @@ class SchedulerTest < Bzip2Test
     assert_operator count, :>, 10
   end
 
+  def test_compressing_on_several_threads
+    needs_offloading
+    data = noise(1_000_000)
+    [nil, true, false].each do |early|
+      scheduler = Interrupting.new
+      scheduler.early = early
+      scheduler.times = early.nil? ? 0 : 1
+      result = nil
+      io = StringIO.new("".b)
+      with_scheduler(scheduler) do
+        Fiber.schedule do
+          writer = Bzip2::Writer.new(io, level: 1, threads: 3)
+          begin
+            writer.write(data)
+            result = :written
+          rescue Interrupting::Stop
+            GC.start
+            result = :stopped
+          end
+          writer.close
+        end
+      end
+      assert_operator scheduler.offloaded, :>, 0
+      assert_equal early.nil? ? :written : :stopped, result
+      assert_equal data, Bzip2.uncompress(io.string) if early.nil?
+    end
+  end
+
+  # A line that doesn't fit is compressed in two parts, with an interrupt in between
+  def test_interrupted_writes_on_several_threads_are_all_or_nothing
+    needs_offloading
+    scheduler = Interrupting.new
+    scheduler.early = true
+    scheduler.times = 3
+    writer = Bzip2::Writer.new(level: 1, threads: 2)
+    written = []
+    stopped = 0
+    with_scheduler(scheduler) do
+      Fiber.schedule do
+        12_000.times do |i|
+          line = "#{i} #{'z' * 41}\n"
+          begin
+            writer.write(line)
+            written << line
+          rescue Interrupting::Stop
+            stopped += 1
+          end
+        end
+      end
+    end
+    assert_equal 3, stopped
+    assert_equal written, Bzip2.uncompress(writer.close).lines
+  end
+
   def test_interrupted_fibers
     needs_offloading
     data = noise(2_000_000)

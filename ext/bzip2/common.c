@@ -82,15 +82,15 @@ VALUE bz_new_with_file(VALUE klass, int argc, VALUE *argv) {
 }
 
 struct bz_step {
-    int (*step)(bz_stream *, int);
-    bz_stream *bzs;
+    int (*step)(void *, int);
+    void *arg;
     int action, done, res;
 };
 
 static void *bz_run_step(void *ptr) {
     struct bz_step *s = ptr;
 
-    s->res = s->step(s->bzs, s->action);
+    s->res = s->step(s->arg, s->action);
     s->done = 1;
     return NULL;
 }
@@ -171,8 +171,8 @@ static int bz_can_offload(void) {
  * can raise before the step, but never after it: its results would be lost. If
  * `raised` is set, the caller has to use the results and then call rb_jump_tag.
  */
-int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, enum bz_release release, int *raised) {
-    struct bz_step s = { step, bzs, action, 0, 0 };
+int bz_run(int (*step)(void *, int), void *arg, int action, enum bz_release release, int *raised) {
+    struct bz_step s = { step, arg, action, 0, 0 };
 
     *raised = 0;
 #ifdef BZ_RB_CAN_OFFLOAD

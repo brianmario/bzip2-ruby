@@ -1,5 +1,10 @@
 #include "writer.h"
 
+#ifdef HAVE_PTHREAD_CREATE
+#include <pthread.h>
+#include <signal.h>
+#endif
+
 /*
  * Small writes are collected up to this size. Compressing a lot at once makes
  * it worth letting other threads run meanwhile, see bz_run.
@@ -7,6 +12,7 @@
 #define BZ_RB_CHUNK (1024 * 1024)
 #define BZ_RB_LARGE (256 * 1024) /* writes from this size on aren't collected */
 #define BZ_RB_RELEASE 65536
+#define BZ_RB_MAX_THREADS 256
 
 /*
  * What a writer needs to finish its stream lives in an object of its own, which
@@ -14,6 +20,8 @@
  * collected, or at exit, at a point where it's safe to call methods on the
  * underlying IO. That isn't safe in the functions that free memory during GC.
  */
+struct bz_piece;
+
 struct bz_stream_out {
     struct bz_shared shared;
     bz_stream bzs;
@@ -22,9 +30,47 @@ struct bz_stream_out {
     int active, failed, used, finalizing;
     char *in;                     /* collected input, not compressed from `in_off` on */
     size_t in_off, in_len, in_cap;
+    size_t in_max;                /* how much to collect */
     char *buf;                    /* compressed output */
     size_t buf_size;
+    int threads;                  /* with more than one, only what follows is used, not bzs and buf */
+    int pieces_len, wrote_piece;
+    struct bz_piece *pieces;
 };
+
+/*
+ * With several threads, the input is cut into pieces, and each one becomes a
+ * stream of its own. They're cut at the same places for any number of threads,
+ * so that the output is the same.
+ */
+struct bz_piece {
+    const char *in;
+    size_t in_len;
+    char *out;
+    unsigned int out_len;
+    int err;
+};
+
+struct bz_batch {
+    struct bz_piece *pieces;
+    int len, next;
+    int blocks, work, threads;
+#ifdef HAVE_PTHREAD_CREATE
+    pthread_mutex_t mutex;
+#endif
+};
+
+/* One block, which has room for this much, unless the data has many short runs */
+static size_t bz_piece_size(const struct bz_stream_out *out) {
+    return 100000 * (size_t)out->blocks - 19;
+}
+
+/* The most that a piece can take up when it's compressed, according to libbz2's manual */
+static size_t bz_piece_out_size(const struct bz_stream_out *out) {
+    size_t size = bz_piece_size(out);
+
+    return size + size / 100 + 601;
+}
 
 struct bz_writer {
     VALUE out;
@@ -47,13 +93,23 @@ static void bz_out_mark(void *ptr) {
 }
 
 static void bz_out_end(struct bz_stream_out *out) {
-    if (out->active) {
+    int i;
+
+    if (out->active && out->threads > 1) {
+        out->active = 0;
+    } else if (out->active) {
         out->active = 0;
         BZ2_bzCompressEnd(&out->bzs);
         rb_gc_adjust_memory_usage(-(ssize_t)bz_out_native_size(out));
     }
     xfree(out->in);
     xfree(out->buf);
+    for (i = 0; i < out->pieces_len; i++) {
+        xfree(out->pieces[i].out);
+    }
+    xfree(out->pieces);
+    out->pieces = NULL;
+    out->pieces_len = 0;
     out->in = out->buf = NULL;
     out->buf_size = 0;
     out->in_off = out->in_len = out->in_cap = 0;
@@ -67,7 +123,12 @@ static void bz_out_free(void *ptr) {
 static size_t bz_out_memsize(const void *ptr) {
     const struct bz_stream_out *out = ptr;
 
-    return sizeof(*out) + out->in_cap + out->buf_size + (out->active ? bz_out_native_size(out) : 0);
+    size_t size = sizeof(*out) + out->in_cap + out->buf_size;
+
+    if (out->threads > 1) {
+        return size + (size_t)out->pieces_len * (sizeof(*out->pieces) + bz_piece_out_size(out));
+    }
+    return size + (out->active ? bz_out_native_size(out) : 0);
 }
 
 static const rb_data_type_t bz_out_type = {
@@ -115,6 +176,15 @@ static void bz_out_start(struct bz_stream_out *out) {
     if (out->active) {
         return;
     }
+    if (out->threads > 1) {
+        if (out->blocks < 1 || out->blocks > 9 || out->work < 0 || out->work > 250) {
+            bz_raise(BZ_PARAM_ERROR);
+        }
+        out->in_max = bz_piece_size(out) * (size_t)out->threads;
+        out->wrote_piece = 0;
+        out->active = out->used = 1;
+        return;
+    }
     /* These can start a GC or raise, so they come first */
     if (!out->buf) {
         /*
@@ -138,6 +208,18 @@ static void bz_out_start(struct bz_stream_out *out) {
     out->active = out->used = 1;
 }
 
+static void bz_out_pass_on(struct bz_stream_out *out, const char *ptr, size_t len) {
+    if (out->flags & BZ2_RB_INTERNAL) {
+        rb_str_cat(out->shared.io, ptr, bz_str_len(len));
+    } else {
+        rb_funcall(out->shared.io, id_write, 1, rb_str_new(ptr, bz_str_len(len)));
+    }
+}
+
+static int bz_compress_step(void *bzs, int action) {
+    return BZ2_bzCompress(bzs, action);
+}
+
 /*
  * Compresses some input and passes on what comes out. If the IO raises, that
  * part of the stream is lost, so nothing may be written after it. The same goes
@@ -149,7 +231,7 @@ static int bz_out_compress(struct bz_stream_out *out, int action, int release) {
 
     out->bzs.next_out = out->buf;
     out->bzs.avail_out = (unsigned int)out->buf_size;
-    err = bz_run(BZ2_bzCompress, &out->bzs, action,
+    err = bz_run(bz_compress_step, &out->bzs, action,
         /* Finalizers run in the middle of anything, such as the scheduler's own code */
         !release ? BZ_HOLD : out->finalizing ? BZ_RELEASE : BZ_OFFLOAD, &raised);
     out->failed = 1;
@@ -161,14 +243,132 @@ static int bz_out_compress(struct bz_stream_out *out, int action, int release) {
     }
     len = out->buf_size - out->bzs.avail_out;
     if (len) {
-        if (out->flags & BZ2_RB_INTERNAL) {
-            rb_str_cat(out->shared.io, out->buf, (long)len);
-        } else {
-            rb_funcall(out->shared.io, id_write, 1, rb_str_new(out->buf, (long)len));
-        }
+        bz_out_pass_on(out, out->buf, len);
     }
     out->failed = 0;
     return err;
+}
+
+static void bz_compress_piece(struct bz_piece *piece, const struct bz_batch *batch) {
+    bz_stream bzs;
+
+    memset(&bzs, 0, sizeof(bzs));
+    bzs.bzalloc = bz_malloc;
+    bzs.bzfree = bz_free;
+    piece->err = BZ2_bzCompressInit(&bzs, batch->blocks, 0, batch->work);
+    if (piece->err != BZ_OK) {
+        return;
+    }
+    bzs.next_in = (char *)piece->in;
+    bzs.avail_in = (unsigned int)piece->in_len;
+    bzs.next_out = piece->out;
+    bzs.avail_out = piece->out_len;
+    piece->err = BZ2_bzCompress(&bzs, BZ_FINISH);
+    piece->out_len -= bzs.avail_out;
+    BZ2_bzCompressEnd(&bzs);
+}
+
+static struct bz_piece *bz_next_piece(struct bz_batch *batch) {
+    struct bz_piece *piece = NULL;
+
+#ifdef HAVE_PTHREAD_CREATE
+    pthread_mutex_lock(&batch->mutex);
+#endif
+    if (batch->next < batch->len) {
+        piece = &batch->pieces[batch->next++];
+    }
+#ifdef HAVE_PTHREAD_CREATE
+    pthread_mutex_unlock(&batch->mutex);
+#endif
+    return piece;
+}
+
+static void *bz_compress_pieces(void *arg) {
+    struct bz_batch *batch = arg;
+    struct bz_piece *piece;
+
+    while ((piece = bz_next_piece(batch))) {
+        bz_compress_piece(piece, batch);
+    }
+    return NULL;
+}
+
+/*
+ * Compresses all of the pieces. The other threads only live as long as this, and
+ * know nothing about Ruby. If they can't be started, fewer do all of the work.
+ */
+static int bz_batch_step(void *arg, int action) {
+    struct bz_batch *batch = arg;
+#ifdef HAVE_PTHREAD_CREATE
+    pthread_t threads[BZ_RB_MAX_THREADS];
+    int i, len = 0, want = (batch->threads < batch->len ? batch->threads : batch->len) - 1;
+#ifndef _WIN32
+    sigset_t all, old;
+#endif
+
+    pthread_mutex_init(&batch->mutex, NULL);
+#ifndef _WIN32
+    /* Signals are for Ruby's threads */
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+#endif
+    while (len < want && pthread_create(&threads[len], NULL, bz_compress_pieces, batch) == 0) {
+        len++;
+    }
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+#endif
+#endif
+    bz_compress_pieces(batch);
+#ifdef HAVE_PTHREAD_CREATE
+    for (i = 0; i < len; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    pthread_mutex_destroy(&batch->mutex);
+#endif
+    return BZ_OK;
+}
+
+/* Compresses at most `in_max` bytes on several threads, and passes them on in order */
+static void bz_out_compress_pieces(struct bz_stream_out *out, const char *ptr, size_t len) {
+    size_t size = bz_piece_size(out);
+    struct bz_batch batch = { 0 };
+    int i, raised;
+
+    batch.len = len ? (int)((len + size - 1) / size) : 1;
+    if (!out->pieces) {
+        out->pieces = ZALLOC_N(struct bz_piece, out->threads);
+    }
+    for (i = 0; i < batch.len; i++) {
+        struct bz_piece *piece = &out->pieces[i];
+
+        if (i == out->pieces_len) {
+            piece->out = ALLOC_N(char, bz_piece_out_size(out));
+            out->pieces_len++;
+        }
+        piece->in = ptr + size * (size_t)i;
+        piece->in_len = i < batch.len - 1 ? size : len - size * (size_t)i;
+        piece->out_len = (unsigned int)bz_piece_out_size(out);
+    }
+    batch.pieces = out->pieces;
+    batch.blocks = out->blocks;
+    batch.work = out->work;
+    batch.threads = out->threads;
+    rb_thread_check_ints();
+    bz_run(bz_batch_step, &batch, 0,
+        len < BZ_RB_RELEASE ? BZ_HOLD : out->finalizing ? BZ_RELEASE : BZ_OFFLOAD, &raised);
+    out->failed = 1;
+    if (raised) {
+        rb_jump_tag(raised);
+    }
+    for (i = 0; i < batch.len; i++) {
+        if (out->pieces[i].err != BZ_STREAM_END) {
+            bz_raise(out->pieces[i].err < 0 ? out->pieces[i].err : BZ_OUTBUFF_FULL);
+        }
+        bz_out_pass_on(out, out->pieces[i].out, out->pieces[i].out_len);
+    }
+    out->failed = 0;
+    out->wrote_piece = 1;
 }
 
 /* Compresses `len` bytes, from `off` on, and moves `off` along */
@@ -190,6 +390,13 @@ static void bz_out_feed_collected(struct bz_stream_out *out) {
     out->in_off = out->in_len = 0;
 }
 
+static VALUE bz_out_flush_io(struct bz_stream_out *out) {
+    if (!(out->flags & BZ2_RB_INTERNAL) && rb_respond_to(out->shared.io, id_flush)) {
+        rb_funcall(out->shared.io, id_flush, 0);
+    }
+    return Qnil;
+}
+
 /* Ends the compressed stream, if there is one. More data starts another. */
 static VALUE bz_out_finish(VALUE arg) {
     struct bz_stream_out *out = (struct bz_stream_out *)arg;
@@ -201,6 +408,14 @@ static VALUE bz_out_finish(VALUE arg) {
     if (out->failed) {
         bz_raise(BZ_IO_ERROR);
     }
+    if (out->threads > 1) {
+        /* Without any data, this writes an empty stream */
+        if (out->in_len || !out->wrote_piece) {
+            bz_out_compress_pieces(out, out->in, out->in_len);
+        }
+        bz_out_end(out);
+        return bz_out_flush_io(out);
+    }
     bz_out_feed_collected(out);
     out->bzs.next_in = NULL;
     out->bzs.avail_in = 0;
@@ -211,10 +426,7 @@ static VALUE bz_out_finish(VALUE arg) {
         rb_thread_check_ints();
     }
     bz_out_end(out);
-    if (!(out->flags & BZ2_RB_INTERNAL) && rb_respond_to(out->shared.io, id_flush)) {
-        rb_funcall(out->shared.io, id_flush, 0);
-    }
-    return Qnil;
+    return bz_out_flush_io(out);
 }
 
 static VALUE bz_out_close_finish(VALUE arg) {
@@ -416,7 +628,7 @@ static VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE klass) {
 
 /*
  * call-seq:
- *    initialize(io = nil, level: 9, work: 0)
+ *    initialize(io = nil, level: 9, work: 0, threads: 1)
  *
  * Creates a new Bzip2::Writer for compressing a stream of data. An optional
  * io object (something responding to `write`) can be supplied which data
@@ -443,15 +655,19 @@ static VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE klass) {
  *    blocks compress better, and use more memory
  * @param [Integer] work how hard to try on repetitive data, from 0 to 250.
  *    Both can be positional arguments as well, in this order
+ * @param [Integer] threads how many threads to compress on, up to 256. With more
+ *    than one, the result is made of many streams, one for each block. The bzip2
+ *    command and Bzip2::Reader read all of them, but some programs stop after
+ *    the first. Each thread uses about 10 MB at level 9
  */
 static VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
     struct bz_stream_out *out = bz_get_out(obj);
     struct bz_writer *writer;
-    VALUE io, blocks, work, options[2];
-    const ID names[2] = { rb_intern("level"), rb_intern("work") };
-    int blocks_i, work_i;
+    VALUE io, blocks, work, options[3];
+    const ID names[3] = { rb_intern("level"), rb_intern("work"), rb_intern("threads") };
+    int blocks_i, work_i, threads;
 
-    bz_get_options(&argc, argv, 2, names, options);
+    bz_get_options(&argc, argv, 3, names, options);
     rb_scan_args(argc, argv, "03", &io, &blocks, &work);
     if (!NIL_P(options[0])) {
         blocks = options[0];
@@ -461,6 +677,10 @@ static VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
     }
     blocks_i = NIL_P(blocks) ? DEFAULT_BLOCKS : NUM2INT(blocks);
     work_i = NIL_P(work) ? 0 : NUM2INT(work);
+    threads = NIL_P(options[2]) ? 1 : NUM2INT(options[2]);
+    if (threads < 1 || threads > BZ_RB_MAX_THREADS) {
+        rb_raise(rb_eArgError, "threads has to be from 1 to %d", BZ_RB_MAX_THREADS);
+    }
     if (!NIL_P(io)) {
         if (!rb_respond_to(io, id_write)) {
             rb_raise(rb_eArgError, "first argument must respond to #write");
@@ -479,6 +699,8 @@ static VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
     }
     out->blocks = blocks_i;
     out->work = work_i;
+    out->threads = threads;
+    out->in_max = BZ_RB_CHUNK;
     out->failed = out->used = 0;
     if (NIL_P(io)) {
         out->flags = BZ2_RB_INTERNAL;
@@ -499,9 +721,8 @@ struct bz_write_args {
     VALUE str;
 };
 
-/* There has to be room for it below BZ_RB_CHUNK */
-static void bz_out_collect(struct bz_stream_out *out, VALUE str) {
-    size_t len = (size_t)RSTRING_LEN(str);
+/* There has to be room for it below `in_max` */
+static void bz_out_collect(struct bz_stream_out *out, const char *ptr, size_t len) {
 
     if (out->in_len + len > out->in_cap) {
         size_t cap = out->in_cap ? out->in_cap : 1024;
@@ -513,8 +734,47 @@ static void bz_out_collect(struct bz_stream_out *out, VALUE str) {
         out->in_cap = cap;
     }
     if (len) {
-        memcpy(out->in + out->in_len, RSTRING_PTR(str), len);
+        memcpy(out->in + out->in_len, ptr, len);
         out->in_len += len;
+    }
+}
+
+static VALUE bz_out_compress_collected(VALUE arg) {
+    struct bz_stream_out *out = (struct bz_stream_out *)arg;
+
+    bz_out_compress_pieces(out, out->in, out->in_len);
+    out->in_len = 0;
+    return Qnil;
+}
+
+static void bz_out_write_pieces(struct bz_stream_out *out, const char *ptr, size_t len) {
+    size_t before = out->in_len;
+    int raised;
+
+    while (len) {
+        size_t n = out->in_max - out->in_len;
+
+        if (n == 0) {
+            rb_protect(bz_out_compress_collected, (VALUE)out, &raised);
+            if (raised) {
+                /* If it was interrupted before it started, forget the part that was just added */
+                if (!out->failed) {
+                    out->in_len = before;
+                }
+                rb_jump_tag(raised);
+            }
+            before = 0;
+        } else if (out->in_len == 0 && len >= n) {
+            /* Enough for all of the threads, so there's no need to copy it */
+            bz_out_compress_pieces(out, ptr, n);
+            ptr += n;
+            len -= n;
+        } else {
+            n = len < n ? len : n;
+            bz_out_collect(out, ptr, n);
+            ptr += n;
+            len -= n;
+        }
     }
 }
 
@@ -524,13 +784,17 @@ static VALUE bz_writer_write_body(VALUE arg) {
     size_t len = (size_t)RSTRING_LEN(args->str), off = 0;
 
     bz_out_start(out);
+    if (out->threads > 1) {
+        bz_out_write_pieces(out, RSTRING_PTR(args->str), len);
+        return Qnil;
+    }
     if (len >= BZ_RB_LARGE || out->in_len + len > BZ_RB_CHUNK) {
         bz_out_feed_collected(out);
     }
     if (len >= BZ_RB_LARGE) {
         bz_out_feed(out, RSTRING_PTR(args->str), len, &off);
     } else {
-        bz_out_collect(out, args->str);
+        bz_out_collect(out, RSTRING_PTR(args->str), len);
     }
     return Qnil;
 }
@@ -541,9 +805,9 @@ VALUE bz_writer_write_str(VALUE obj, VALUE str) {
     args.out = bz_get_open_out(obj);
     if (!args.out->shared.busy && args.out->active && !args.out->failed &&
         RSTRING_LEN(str) < BZ_RB_LARGE &&
-        args.out->in_len + (size_t)RSTRING_LEN(str) <= BZ_RB_CHUNK) {
+        args.out->in_len + (size_t)RSTRING_LEN(str) <= args.out->in_max) {
         /* No other thread runs during this, so small writes needn't lock */
-        bz_out_collect(args.out, str);
+        bz_out_collect(args.out, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
         return Qnil;
     }
     /* The IO, or another thread, could change the original during the write */

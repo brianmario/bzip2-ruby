@@ -10,7 +10,7 @@ ID id_closed, id_close, id_str, id_pid;
 
 /*
  * call-seq:
- *   compress(str, level: 9, work: 0)
+ *   compress(str, level: 9, work: 0, threads: 1)
  *
  * Shortcut for compressing just a string.
  *
@@ -20,6 +20,7 @@ ID id_closed, id_close, id_str, id_pid;
  * @param [Integer] level the block size, from 1 (100 kB) to 9 (900 kB). Larger
  *    blocks compress better, and use more memory
  * @param [Integer] work see Bzip2::Writer#initialize
+ * @param [Integer] threads see Bzip2::Writer#initialize
  * @return [String] `str` compressed with bz2
  */
 static VALUE bz_compress(int argc, VALUE *argv, VALUE self) {

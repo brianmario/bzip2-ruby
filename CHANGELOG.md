@@ -25,6 +25,8 @@
 * Closing a reader or writer again does nothing and returns nil
 * Take options by name: `Bzip2::Reader.new(io, small: true)`, `Bzip2::Writer.new(io, level: 9, work: 30)` and
   `Bzip2.compress(data, level: 1)`. Passing them by position still works for readers and writers
+* Add a `threads:` option to Bzip2.compress and Bzip2::Writer, which compresses on several cores. The result is made of
+  several streams, which 0.2.7 and some other programs don't read past the first
 * Bzip2::Writer collects small writes, up to 1 MB, before it compresses them
 * Add Bzip2::Reader#pos and #tell, which Gem::Package::TarReader needs
 * Bzip2::Reader#gets, #readline, #readlines, #each and the class methods take a limit and `chomp: true`, and #read takes a

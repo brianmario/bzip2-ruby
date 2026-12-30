@@ -167,7 +167,7 @@ static void bz_reader_settle(struct bz_reader *r) {
     }
 }
 
-static int bz_decompress_step(bz_stream *bzs, int action) {
+static int bz_decompress_step(void *bzs, int action) {
     return BZ2_bzDecompress(bzs);
 }
 
