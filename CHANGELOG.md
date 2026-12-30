@@ -1,4 +1,4 @@
-## 0.3.0 (unreleased)
+## 1.0.0 (unreleased)
 
 * Work on Ruby 2.6 to 4.1. Older Rubies are no longer supported
 * Rework how the extension manages its memory and its use of the underlying IO. This fixes crashes and memory leaks

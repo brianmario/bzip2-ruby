@@ -20,5 +20,5 @@ Gem::Specification.new do |s|
   # tests
   s.add_development_dependency 'rake'
   s.add_development_dependency 'rake-compiler', '~> 1.2'
-  s.add_development_dependency 'rspec', '~> 3.0'
+  s.add_development_dependency 'minitest', '>= 5'
 end

@@ -1,19 +1,14 @@
-# encoding: UTF-8
-require 'rspec'
+require 'minitest/autorun'
 require 'bzip2'
 require 'open3'
 require 'stringio'
-require 'tempfile'
+require 'tmpdir'
 
-RSpec.configure do |config|
-  config.expect_with(:rspec) { |c| c.syntax = [:should, :expect] }
-end
-
-module SpecHelpers
+class Bzip2Test < Minitest::Test
   # Runs the bzip2 command, so that the tests don't only compare us with ourselves
   def bzip2(input, *options)
     out, status = Open3.capture2('bzip2', '-c', *options, stdin_data: input, binmode: true)
-    raise "bzip2 failed: #{status}" unless status.success?
+    assert_predicate status, :success?
     out
   end
 
@@ -22,12 +17,9 @@ module SpecHelpers
     Random.new(seed).bytes(size)
   end
 
+  # Runs a script in its own process. Returns everything it printed, and its status.
   def run_ruby(script, *args)
-    lib = File.expand_path('../../lib', __FILE__)
-    paths = $LOAD_PATH.select { |path| File.directory?(File.join(path, 'bzip2')) }
-    includes = (paths + [lib]).flat_map { |path| ['-I', path] }
+    includes = $LOAD_PATH.select { |path| File.exist?(File.join(path, 'bzip2')) }.flat_map { |path| ['-I', path] }
     Open3.capture2e(RbConfig.ruby, *includes, '-rbzip2', '-e', script, *args)
   end
 end
-
-RSpec.configure { |config| config.include SpecHelpers }

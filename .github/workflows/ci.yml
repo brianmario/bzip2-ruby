@@ -33,7 +33,7 @@ jobs:
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
-      - run: bundle exec rake spec
+      - run: bundle exec rake test
       - name: Build, install and try the gem
         run: |
           gem build bzip2-ruby.gemspec

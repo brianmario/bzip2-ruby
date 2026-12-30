@@ -52,7 +52,7 @@ Bzip2::Reader.open('file'){ |f| puts f.read }
 
 ## Development
 
-`bundle install`, then `bundle exec rake` compiles the extension and runs the specs. They need the `bzip2` command.
+`bundle install`, then `bundle exec rake` compiles the extension and runs the tests. They need the `bzip2` command.
 
 ## Copying
 
@@ -68,5 +68,5 @@ Guy Decoux <ts@moulon.inra.fr>
 * Renamed BZ2 module/namespace to Bzip2
 * Renamed compiled binary from "bz2" to "bzip2"
 * Renamed gem from "bz2" to "bzip2-ruby"
-* Converted original tests to rspec
+* Converted original tests to rspec, and later to Minitest
 * 1.9 compatibility
