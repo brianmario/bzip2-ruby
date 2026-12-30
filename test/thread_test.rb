@@ -134,4 +134,54 @@ class ThreadTest < Bzip2Test
     assert_empty written - lines
     assert_equal lines.map(&:to_i).sort.uniq, lines.map(&:to_i)
   end
+
+  # Mutex has a bug before Ruby 4.1 that leaves the second thread waiting
+  def test_interrupting_a_waiting_thread_doesnt_block_the_next
+    io = Class.new do
+      attr_reader :waiting
+      def initialize; @waiting = Queue.new; @go = Queue.new; end
+      def write(data) @waiting << true; @go.pop; data.bytesize; end
+      def go; @go << true; end
+    end.new
+    30.times do
+      writer = Bzip2::Writer.new(io, level: 1)
+      writer.write("data")
+      # In the middle of the write of its io, with the other two waiting for it
+      first = nil
+      holder = Thread.new { writer.flush; first.raise(IOError, "stop") }
+      io.waiting.pop
+      first = Thread.new { writer.flush }
+      first.report_on_exception = false
+      Thread.pass until first.stop?
+      second = Thread.new { writer.flush }
+      Thread.pass until second.stop?
+      io.go
+      assert holder.join(5)
+      assert second.join(5), "still waiting"
+      begin
+        assert first.join(5)
+      rescue IOError => error
+        assert_equal "stop", error.message
+      end
+    end
+  end
+
+  def test_works_in_signal_handlers
+    skip "needs signals" unless Signal.list.key?("USR1")
+    writer = Bzip2::Writer.new
+    result = nil
+    previous = trap("USR1") do
+      begin
+        writer << "data"
+        result = [Bzip2.uncompress(Bzip2.compress("a")), Bzip2.uncompress(writer.close)]
+      rescue Exception => error
+        result = error
+      end
+    end
+    Process.kill("USR1", Process.pid)
+    100.times { result ? break : sleep(0.01) }
+    assert_equal ["a", "data"], result
+  ensure
+    trap("USR1", previous || "DEFAULT")
+  end
 end

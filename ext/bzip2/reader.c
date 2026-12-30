@@ -8,7 +8,7 @@
 #define BZ_RB_FILE_READSIZE (256 * 1024)
 
 /* How much to decompress at a time, once it turns out that there's a lot */
-#define BZ_RB_MAX_FILL (1024 * 1024)
+#define BZ_RB_MAX_FILL (4 * 1024 * 1024)
 
 enum bz_reader_state {
     BZ_FRESH,   /* nothing read yet */
@@ -220,7 +220,7 @@ static int bz_fill(struct bz_reader *r) {
         r->bzs.avail_in = in_chunk;
         r->bzs.next_out = r->buf + r->len;
         r->bzs.avail_out = out_chunk;
-        err = bz_run(bz_decompress_step, &r->bzs, 0, in_chunk >= 4096 || out_chunk >= 131072);
+        err = bz_run(bz_decompress_step, &r->bzs, 0, in_chunk >= 4096 && out_chunk >= 131072);
         r->in_off += in_chunk - r->bzs.avail_in;
         out = out_chunk - r->bzs.avail_out;
         r->len += out;

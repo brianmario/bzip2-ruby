@@ -151,16 +151,50 @@ static VALUE bz_exclusive_body(VALUE arg) {
     return rb_ensure(args->body, args->arg, bz_not_busy, (VALUE)args->shared);
 }
 
+struct bz_lock_args {
+    VALUE mutex;
+    int locked;
+};
+
+static VALUE bz_lock_body(VALUE arg) {
+    struct bz_lock_args *args = (struct bz_lock_args *)arg;
+
+    rb_mutex_lock(args->mutex);
+    args->locked = 1;
+    return Qnil;
+}
+
+/*
+ * Before Ruby 4.1, a thread that gets an exception just as it's given the Mutex
+ * leaves it unlocked without waking the next thread, which then waits forever.
+ * Unlocking it once more wakes that one.
+ */
+static VALUE bz_lock_ensure(VALUE arg) {
+    struct bz_lock_args *args = (struct bz_lock_args *)arg;
+
+    if (!args->locked && RTEST(rb_mutex_trylock(args->mutex))) {
+        rb_mutex_unlock(args->mutex);
+    }
+    return Qnil;
+}
+
 static VALUE bz_synchronize(VALUE obj, struct bz_exclusive_args *args) {
     VALUE mutex = args->shared->mutex, res;
 
     if (NIL_P(mutex)) {
         rb_raise(rb_eIOError, "uninitialized stream");
     }
-    if (RTEST(rb_mutex_locked_p(mutex)) && RTEST(rb_funcall(mutex, rb_intern("owned?"), 0))) {
-        rb_raise(rb_eIOError, "stream is already in use, by its own IO");
+    /* Unlike locking it, trying to works in signal handlers */
+    if (!RTEST(rb_mutex_trylock(mutex))) {
+        struct bz_lock_args lock = { mutex, 0 };
+
+        if (RTEST(rb_funcall(mutex, rb_intern("owned?"), 0))) {
+            rb_raise(rb_eIOError, "stream is already in use, by its own IO");
+        }
+        rb_ensure(bz_lock_body, (VALUE)&lock, bz_lock_ensure, (VALUE)&lock);
     }
-    res = rb_mutex_synchronize(mutex, bz_exclusive_body, (VALUE)args);
+    res = rb_ensure(bz_exclusive_body, (VALUE)args, rb_mutex_unlock, mutex);
+    RB_GC_GUARD(mutex);
     RB_GC_GUARD(obj);
     return res;
 }
