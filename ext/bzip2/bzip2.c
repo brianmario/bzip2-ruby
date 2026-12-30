@@ -51,6 +51,11 @@ static VALUE bz_uncompress(VALUE self, VALUE data) {
 void Init_bzip2(void) {
     VALUE bz_mBzip2;
 
+#ifdef BZ_RB_RACTORS
+    /* The globals here are only set below, and hold nothing but IDs and classes */
+    rb_ext_ractor_safe(true);
+#endif
+
     id_new    = rb_intern("new");
     id_write  = rb_intern("write");
     id_open   = rb_intern("open");

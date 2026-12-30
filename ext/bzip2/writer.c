@@ -17,9 +17,9 @@
 struct bz_stream_out {
     struct bz_shared shared;
     bz_stream bzs;
-    VALUE pid;
+    VALUE pid, ractor;
     int blocks, work, flags;
-    int active, failed, used;
+    int active, failed, used, finalizing;
     char *in;                     /* collected input, not compressed from +in_off+ on */
     size_t in_off, in_len, in_cap;
     char *buf;                    /* compressed output */
@@ -43,6 +43,7 @@ static void bz_out_mark(void *ptr) {
     rb_gc_mark(out->shared.mutex);
     rb_gc_mark(out->shared.owner);
     rb_gc_mark(out->pid);
+    rb_gc_mark(out->ractor);
 }
 
 static void bz_out_end(struct bz_stream_out *out) {
@@ -139,16 +140,22 @@ static void bz_out_start(struct bz_stream_out *out) {
 
 /*
  * Compresses some input and passes on what comes out. If the IO raises, that
- * part of the stream is lost, so nothing may be written after it.
+ * part of the stream is lost, so nothing may be written after it. The same goes
+ * for a fiber that's interrupted while another thread compresses for it.
  */
 static int bz_out_compress(struct bz_stream_out *out, int action, int release) {
     size_t len;
-    int err;
+    int err, raised;
 
     out->bzs.next_out = out->buf;
     out->bzs.avail_out = (unsigned int)out->buf_size;
-    err = bz_run(BZ2_bzCompress, &out->bzs, action, release);
+    err = bz_run(BZ2_bzCompress, &out->bzs, action,
+        /* Finalizers run in the middle of anything, such as the scheduler's own code */
+        !release ? BZ_HOLD : out->finalizing ? BZ_RELEASE : BZ_OFFLOAD, &raised);
     out->failed = 1;
+    if (raised) {
+        rb_jump_tag(raised);
+    }
     if (err < 0) {
         bz_raise(err);
     }
@@ -260,6 +267,12 @@ static VALUE bz_out_finalize(VALUE self, VALUE object_id) {
     if (!out->active && !(out->flags & BZ2_RB_CLOSE)) {
         return Qnil;
     }
+    /* Any Ractor may run this, but only its own may use the io */
+    if (out->ractor != bz_current_ractor()) {
+        rb_warn("Bzip2::Writer wasn't closed, and another Ractor can't do that, so the compressed data is incomplete");
+        return Qnil;
+    }
+    out->finalizing = 1;
     /* Nothing else can get at it, and finalizers can't always lock a Mutex */
     out->shared.busy = 1;
     rb_ensure(bz_out_close, (VALUE)out, bz_not_busy, (VALUE)&out->shared);
@@ -330,7 +343,7 @@ static VALUE bz_writer_s_alloc(VALUE klass) {
     VALUE obj = TypedData_Make_Struct(klass, struct bz_writer, &bz_writer_type, writer);
 
     writer->out = TypedData_Make_Struct(bz_cStreamOut, struct bz_stream_out, &bz_out_type, out);
-    out->shared.io = out->shared.mutex = out->pid = Qnil;
+    out->shared.io = out->shared.mutex = out->pid = out->ractor = Qnil;
     out->shared.mutex = rb_mutex_new();
     return obj;
 }
@@ -473,6 +486,7 @@ static VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
     } else {
         out->flags = 0;
         out->pid = rb_funcall(rb_mProcess, id_pid, 0);
+        out->ractor = bz_current_ractor();
         TypedData_Get_Struct(obj, struct bz_writer, &bz_writer_type, writer);
         rb_define_finalizer(obj, writer->out);
         out->shared.io = io;

@@ -18,6 +18,10 @@
 * Other Ruby threads run while a lot of data is compressed or decompressed, so several threads can do it at once
 * Threads can share a reader or writer, and wait for each other. An IO that uses the reader or writer it belongs to raises
   an IOError, and so does a fiber if another one of its thread is in the middle of using it, unless there's a scheduler
+* Work in any Ractor, on Ruby 4.0 and up. Close writers there: one that's never closed can't always finish its stream when
+  it's garbage collected once a program uses Ractors, and warns instead
+* On Ruby 4.0 and up, a fiber scheduler with a `blocking_operation_wait` hook can run other fibers while a lot of data is
+  compressed or decompressed
 * Closing a reader or writer again does nothing and returns nil
 * Take options by name: `Bzip2::Reader.new(io, small: true)`, `Bzip2::Writer.new(io, level: 9, work: 30)` and
   `Bzip2.compress(data, level: 1)`. Passing them by position still works for readers and writers

@@ -196,7 +196,7 @@ static int bz_fill(struct bz_reader *r) {
     while (1) {
         size_t left, room, out;
         unsigned int in_chunk, out_chunk;
-        int err;
+        int err, raised;
 
         rb_thread_check_ints();
         bz_reader_settle(r);
@@ -221,7 +221,8 @@ static int bz_fill(struct bz_reader *r) {
         r->bzs.avail_in = in_chunk;
         r->bzs.next_out = r->buf + r->len;
         r->bzs.avail_out = out_chunk;
-        err = bz_run(bz_decompress_step, &r->bzs, 0, in_chunk >= 4096 && out_chunk >= 131072);
+        err = bz_run(bz_decompress_step, &r->bzs, 0,
+            in_chunk >= 4096 && out_chunk >= 131072 ? BZ_OFFLOAD : BZ_HOLD, &raised);
         r->in_off += in_chunk - r->bzs.avail_in;
         out = out_chunk - r->bzs.avail_out;
         r->len += out;
@@ -234,6 +235,9 @@ static int bz_fill(struct bz_reader *r) {
         }
         if (out == room && r->fill < BZ_RB_MAX_FILL) {
             r->fill *= 4;
+        }
+        if (raised) {
+            rb_jump_tag(raised);
         }
         if (out) {
             return 1;

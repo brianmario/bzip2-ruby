@@ -95,18 +95,92 @@ static void *bz_run_step(void *ptr) {
     return NULL;
 }
 
+#ifdef BZ_RB_CAN_OFFLOAD
 /*
- * Runs one step of libbz2, and lets other threads run Ruby code meanwhile if
- * +release+ is set. That's only worth it for a lot of data, because getting
- * back to Ruby can take as long as another thread's whole time slice.
+ * A fiber scheduler can have the step run by another thread, while this one runs
+ * other fibers. If it raises instead of waiting for the end, the step must not
+ * go on with memory that's freed by then, or start later. So this waits for a
+ * step that has started, and keeps one that hasn't from ever starting.
+ */
+enum { BZ_QUEUED, BZ_STARTED, BZ_ENDED, BZ_ABANDONED };
+
+struct bz_offload {
+    struct bz_step s;
+    rb_atomic_t status;
+};
+
+static void *bz_offload_step(void *ptr) {
+    struct bz_offload *o = ptr;
+
+    if (RUBY_ATOMIC_CAS(o->status, BZ_QUEUED, BZ_STARTED) == BZ_QUEUED) {
+        bz_run_step(&o->s);
+        RUBY_ATOMIC_SET(o->status, BZ_ENDED);
+    }
+    return NULL;
+}
+
+static VALUE bz_offload_body(VALUE arg) {
+    rb_nogvl(bz_offload_step, (void *)arg, NULL, NULL, RB_NOGVL_INTR_FAIL | RB_NOGVL_OFFLOAD_SAFE);
+    return Qnil;
+}
+
+static void *bz_offload_pause(void *ptr) {
+    struct timespec pause = { 0, 200000 };
+
+    nanosleep(&pause, NULL);
+    return NULL;
+}
+
+static void bz_run_offloaded(struct bz_step *s, int *raised) {
+    struct bz_offload *o = ALLOC(struct bz_offload);
+    rb_atomic_t status;
+
+    o->s = *s;
+    o->status = BZ_QUEUED;
+    rb_protect(bz_offload_body, (VALUE)o, raised);
+    status = RUBY_ATOMIC_CAS(o->status, BZ_QUEUED, BZ_ABANDONED);
+    if (status == BZ_QUEUED) {
+        if (*raised) {
+            /* The scheduler may still have it, so this small struct is never freed */
+            rb_jump_tag(*raised);
+        }
+        xfree(o);
+        return;
+    }
+    while (RUBY_ATOMIC_CAS(o->status, BZ_ENDED, BZ_ENDED) != BZ_ENDED) {
+        /* This doesn't raise, but may return at once if there's an interrupt */
+        rb_thread_call_without_gvl2(bz_offload_pause, NULL, NULL, NULL);
+    }
+    *s = o->s;
+    xfree(o);
+}
+
+static int bz_can_offload(void) {
+    VALUE scheduler = rb_fiber_scheduler_current();
+
+    return !NIL_P(scheduler) && rb_respond_to(scheduler, rb_intern("blocking_operation_wait"));
+}
+#endif
+
+/*
+ * Runs one step of libbz2, and lets others run Ruby code meanwhile if +release+
+ * says so. That's only worth it for a lot of data, because getting back to Ruby
+ * can take as long as another thread's whole time slice.
  *
  * The caller's streams and buffers are safe, since they're in bz_exclusive. This
- * can raise before the step, but never after it: its results would be lost.
+ * can raise before the step, but never after it: its results would be lost. If
+ * +raised+ is set, the caller has to use the results and then call rb_jump_tag.
  */
-int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, int release) {
+int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, enum bz_release release, int *raised) {
     struct bz_step s = { step, bzs, action, 0, 0 };
 
-    if (release) {
+    *raised = 0;
+#ifdef BZ_RB_CAN_OFFLOAD
+    if (release == BZ_OFFLOAD && bz_can_offload()) {
+        bz_run_offloaded(&s, raised);
+    } else
+#endif
+    if (release != BZ_HOLD) {
         /* Does nothing if there's a signal, or an exception from another thread */
         rb_thread_call_without_gvl2(bz_run_step, &s, NULL, NULL);
     }
@@ -115,6 +189,15 @@ int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, int releas
         bz_run_step(&s);
     }
     return s.res;
+}
+
+/* Something that's different in each Ractor */
+VALUE bz_current_ractor(void) {
+#ifdef BZ_RB_RACTORS
+    return rb_funcall(rb_cRactor, rb_intern("current"), 0);
+#else
+    return Qnil;
+#endif
 }
 
 void bz_check_open(const struct bz_shared *shared) {

@@ -6,6 +6,21 @@
 #include <ruby.h>
 #include <ruby/io.h>
 #include <ruby/thread.h>
+#include <ruby/version.h>
+/*
+ * Ruby 3 has both of these in some form. But its own finalizers can crash in
+ * Ractors, and so can a scheduler that gives up on something offloaded.
+ */
+#if RUBY_API_VERSION_MAJOR >= 4
+#ifdef RB_NOGVL_OFFLOAD_SAFE
+#include <time.h>
+#include <ruby/atomic.h>
+#include <ruby/fiber/scheduler.h>
+#define BZ_RB_CAN_OFFLOAD
+#endif
+#include <ruby/ractor.h>
+#define BZ_RB_RACTORS
+#endif
 #include <bzlib.h>
 
 /* The underlying IO was opened by this object, so it also closes it */
@@ -37,7 +52,15 @@ void bz_free(void *opaque, void *p);
 NORETURN(void bz_raise(int err));
 int bz_get_options(int *argc, VALUE *argv, int n, const ID *names, VALUE *values);
 VALUE bz_new_with_file(VALUE klass, int argc, VALUE *argv);
-int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, int release);
+/* How bz_run may run a step */
+enum bz_release {
+    BZ_HOLD,     /* no other thread runs meanwhile */
+    BZ_RELEASE,  /* other threads run */
+    BZ_OFFLOAD   /* and so do other fibers, if their scheduler can do that */
+};
+
+int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, enum bz_release release, int *raised);
+VALUE bz_current_ractor(void);
 VALUE bz_exclusive(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);
 VALUE bz_exclusive_close(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);
 int bz_io_closed(VALUE io);
