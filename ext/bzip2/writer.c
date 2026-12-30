@@ -373,7 +373,7 @@ static VALUE bz_writer_flush(VALUE obj) {
  *   open(filename, mode='wb', &block=nil) -> Bzip2::Writer
  *
  * @param [String] filename the name of the file to write to
- * @param [String] mode a mode string passed to Kernel#open
+ * @param [String] mode a mode string passed to File.open
  * @yieldparam [Bzip2::Writer] writer the Bzip2::Writer instance
  *
  * If a block is given, the created Bzip2::Writer instance is yielded to the

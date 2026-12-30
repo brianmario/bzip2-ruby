@@ -56,6 +56,39 @@ Bzip2::Reader.open('file', small: true){ |f| puts f.read } # slower, uses less m
 If you open the file yourself, use `'wb'` and `'rb'`. Without the `b`, Windows changes the line endings, which damages
 the data. `Bzip2::Writer.open` and `Bzip2::Reader.open` take care of that.
 
+Always close a writer. That finishes the compressed data, and it's when errors show up, such as a full disk. With a
+block, `Bzip2::Writer.open` does it for you. A writer that is never closed is finished when Ruby cleans it up, but only
+if its io is still open then, and not reliably in a program that uses Ractors. It warns if it can't be.
+
+### Options
+
+* `level:` from 1 to 9, for `Bzip2.compress` and writers. Lower levels use less memory, higher ones usually compress
+  better. The default is 9
+* `work:` from 0 to 250, for `Bzip2.compress` and writers. How hard to try with very repetitive data before
+  switching to a slower method that copes better with it. The default, 0, means 30
+* `small: true`, for readers. Uses less memory, but takes about twice as long
+
+### Threads, Ractors and fibers
+
+* Other threads run while a lot of data is compressed or decompressed, so several threads can do it at once
+* Threads can share a reader or writer, and wait for each other
+* On Ruby 4.0 and up, everything works in any Ractor. Close writers there, for the reason above
+* On Ruby 4.0 and up, a fiber scheduler with a `blocking_operation_wait` hook can run other fibers during big jobs
+
+## Upgrading from 0.2.7
+
+Most programs only need Ruby 2.6 or newer. These changes might affect yours:
+
+* Close a writer before its io. Closing only the io used to finish the compressed data, and now the writer raises, or
+  warns if it's never closed
+* `Bzip2::Reader` reads all of the streams in a file, instead of stopping after the first
+* `Bzip2::Reader#read` with a length returns `nil` at the end, as `IO#read` does
+* `Bzip2::Reader.open` and `Bzip2::Writer.open` use `File.open`, not `Kernel#open`, so they only take file names
+* Closing a reader or writer again does nothing, instead of raising
+* `Bzip2::Reader.open(file, "rb")` no longer turns on the slower mode that uses less memory. Pass `small: true` for that
+
+The [changelog](CHANGELOG.md) has the rest.
+
 ## Development
 
 `bundle install`, then `bundle exec rake` compiles the extension and runs the tests. They need the `bzip2` command.
@@ -68,11 +101,7 @@ You can redistribute it and/or modify it under the same term as Ruby.
 Guy Decoux <ts@moulon.inra.fr>
 ```
 
-## Modifications from origin version
+## History
 
-* Switch to Jeweler
-* Renamed BZ2 module/namespace to Bzip2
-* Renamed compiled binary from "bz2" to "bzip2"
-* Renamed gem from "bz2" to "bzip2-ruby"
-* Converted original tests to rspec, and later to Minitest
-* 1.9 compatibility
+This started as Guy Decoux's bz2 extension. The gem, the module and the compiled file were renamed to `bzip2-ruby`,
+`Bzip2` and `bzip2`.

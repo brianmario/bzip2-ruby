@@ -57,7 +57,7 @@ module Bzip2
     # Prints data to this buffer with the specified format.
     #
     # @see Kernel#sprintf
-    def printf format, *ojbs
+    def printf format, *objs
     end
 
   end

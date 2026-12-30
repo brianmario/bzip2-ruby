@@ -497,7 +497,7 @@ static VALUE bz_close_body(VALUE arg) {
 /*
  * Closes this reader to disallow further reads.
  *
- *    reader = Bzip2::Reader.new File.open('file')
+ *    reader = Bzip2::Reader.new File.open('file', 'rb')
  *    reader.close
  *
  *    reader.closed? # => true
@@ -918,7 +918,7 @@ static VALUE bz_reader_each_line(int argc, VALUE *argv, VALUE obj) {
  * Iterates over the decompressed bytes of the file.
  *
  *    Bzip2::Writer.open('file'){ |f| f << 'asdf' }
- *    reader = Bzip2::Reader.new File.open('file')
+ *    reader = Bzip2::Reader.new File.open('file', 'rb')
  *    reader.each_byte{ |b| puts "#{b} #{b.chr}" }
  *
  *    # Output:

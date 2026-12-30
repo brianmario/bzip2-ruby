@@ -11,8 +11,8 @@ module Bzip2
   #     reader = Bzip2::Reader.open('file')
   #     puts reader.read
   #
-  #     reader = Bzip2::Reader.new File.open('file')
-  #     put reader.gets
+  #     reader = Bzip2::Reader.new File.open('file', 'rb')
+  #     puts reader.gets
   #
   # And it may just decompress raw strings
   #
