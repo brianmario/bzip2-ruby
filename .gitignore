@@ -1,6 +1,4 @@
-_10lines_
 doc
-ext/Makefile
 *.o
 *.so
 *.bundle

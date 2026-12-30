@@ -2,17 +2,14 @@
 
 ## Installation
 
-First make sure you’ve got Gemcutter in your sources list:
+It needs Ruby 2.6 or newer, and libbz2 with its header files (`libbz2-dev` on Debian and Ubuntu, `bzip2-devel` on
+Fedora, part of Xcode's command line tools on macOS).
 
-`gem sources -a http://gemcutter.org`
+`gem install bzip2-ruby`
 
-Then go ahead and install it as usual:
+If libbz2 is somewhere else, say where:
 
-`sudo gem install bzip2-ruby`
-
-You may need to specify:
-
-`--with-bz2-dir=<include file directory for libbzip2>`
+`gem install bzip2-ruby -- --with-bz2-dir=<libbz2's directory>`
 
 Or in a Gemfile
 
@@ -20,9 +17,9 @@ Or in a Gemfile
 
 ## Usage
 
-The full documentation is hosted on [rdoc.info](http://rdoc.info/github/brianmario/bzip2-ruby/master/frames).
+The full documentation is hosted on [rubydoc.info](https://www.rubydoc.info/gems/bzip2-ruby).
 
-Here's a quick overview, hower:
+Here's a quick overview:
 
 ``` ruby
 require 'bzip2'
@@ -32,17 +29,19 @@ data = Bzip2.compress 'string'
 Bzip2.uncompress data
 
 # Creating a bz2 compressed file
-writer = Bzip2::Writer.new File.open('file')
+io = File.open('file', 'wb')
+writer = Bzip2::Writer.new io
 writer << 'data1'
 writer.puts 'data2'
 writer.print 'data3'
 writer.printf '%s', 'data4'
-writer.close
+writer.close # finishes the data, always do this before closing the io
+io.close
 
 Bzip2::Writer.open('file'){ |f| f << data }
 
 # Reading a bz2 compressed file
-reader = Bzip2::Reader.new File.open('file')
+reader = Bzip2::Reader.new File.open('file', 'rb')
 reader.gets # => "data1data2\n"
 reader.read # => 'data3data4'
 
@@ -50,6 +49,10 @@ reader.readline # => raises Bzip2::EOZError
 
 Bzip2::Reader.open('file'){ |f| puts f.read }
 ```
+
+## Development
+
+`bundle install`, then `bundle exec rake` compiles the extension and runs the specs. They need the `bzip2` command.
 
 ## Copying
 

@@ -3,19 +3,22 @@ require './lib/bzip2/version'
 Gem::Specification.new do |s|
   s.name     = 'bzip2-ruby'
   s.version  = Bzip2::VERSION
-  s.authors  = ['Guy Decoux', 'Brian Lopezs']
-  s.date     = Time.now.utc.strftime("%Y-%m-%d")
+  s.authors  = ['Guy Decoux', 'Brian Lopez']
   s.email    = ['seniorlopez@gmail.com']
-  s.extensions = ['ext/bzip2/extconf.rb']
-  s.files = `git ls-files`.split("\n")
-  s.homepage = 'http://github.com/brianmario/bzip2-ruby'
-  s.rdoc_options = ["--charset=UTF-8"]
-  s.require_paths = ['lib']
-  s.rubygems_version = %q{1.4.2}
+  s.license  = 'Ruby'
+  s.homepage = 'https://github.com/brianmario/bzip2-ruby'
   s.summary  = 'Ruby C bindings to libbzip2.'
-  s.test_files = `git ls-files spec`.split("\n")
+  s.metadata = {
+    'changelog_uri' => 'https://github.com/brianmario/bzip2-ruby/blob/master/CHANGELOG.md'
+  }
+
+  s.required_ruby_version = '>= 2.6.0'
+  s.extensions    = ['ext/bzip2/extconf.rb']
+  s.files         = `git ls-files -- *.md .yardopts ext lib`.split("\n")
+  s.require_paths = ['lib']
 
   # tests
-  s.add_development_dependency 'rake-compiler', ">= 0.7.5"
-  s.add_development_dependency 'rspec', ">= 2.0.0"
+  s.add_development_dependency 'rake'
+  s.add_development_dependency 'rake-compiler', '~> 1.2'
+  s.add_development_dependency 'rspec', '~> 3.0'
 end

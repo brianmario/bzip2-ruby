@@ -1,3 +1,28 @@
+## 0.3.0 (unreleased)
+
+* Work on Ruby 2.6 to 4.1. Older Rubies are no longer supported
+* Rework how the extension manages its memory and its use of the underlying IO. This fixes crashes and memory leaks
+* Read all of the streams in a file which has several, instead of stopping after the first. Tools like pbzip2 write such
+  files, and so does Bzip2::Writer after a flush. Input that follows the compressed data is still available from
+  Bzip2::Reader#unused
+* A Bzip2::Writer which is never closed still finishes its stream when it's garbage collected or when Ruby exits, but no
+  longer when only its io is closed. Closing the io first now raises, or warns if the writer is never closed
+* Files are opened with File.open instead of Kernel#open, and always in binary mode
+* Fix #gets with separators longer than a byte, and with binary data
+* Fix #ungetc and #ungets returning data in the wrong order, or more than once
+* Bzip2::Reader#read returns nil at the end if a length is given, as IO#read does
+* Bzip2::Reader#eof? reads ahead, so that it's right wherever the data ends. It ignores input after the compressed data
+* Bzip2::Reader#close! and Bzip2::Writer#close! close the underlying IO
+* Closing a Bzip2::Writer without writing to it gives a valid, empty bz2 file
+* Bzip2::Writer raises after a failed write, instead of leaving a gap in the data
+* Using a reader or writer from two threads at once raises an IOError
+* Add Bzip2::Reader#pos and #tell, which Gem::Package::TarReader needs
+* Bzip2::Reader#each, #each_byte and .foreach return an enumerator without a block
+* Bzip2::Writer#write takes several arguments, and #putc returns 1 as documented
+* Fail with a clear message when libbz2 isn't installed
+* Bring back `require 'bzip2-ruby'`
+* Add the license to the gemspec
+
 ## 0.2.7 2010-11-16
 
 * Add documentation for an overview of the Bzip2 module
