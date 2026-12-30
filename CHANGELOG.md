@@ -36,7 +36,7 @@
 * Fail with a clear message when libbz2 isn't installed. On Windows, RubyInstaller now installs it with the gem
 * On Windows, raise if a line is too long for a String, instead of returning part of it
 * Bring back `require 'bzip2-ruby'`
-* Add the license to the gemspec
+* Add the license, which is the same as Ruby's, to the gem and its gemspec
 
 ## 0.2.7 2010-11-16
 

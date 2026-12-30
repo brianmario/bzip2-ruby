@@ -13,12 +13,13 @@ Gem::Specification.new do |s|
     'bug_tracker_uri' => 'https://github.com/brianmario/bzip2-ruby/issues',
     'documentation_uri' => 'https://www.rubydoc.info/gems/bzip2-ruby',
     'changelog_uri' => 'https://github.com/brianmario/bzip2-ruby/blob/master/CHANGELOG.md',
+    'rubygems_mfa_required' => 'true',
     'msys2_mingw_dependencies' => 'bzip2' # RubyInstaller installs it on Windows
   }
 
   s.required_ruby_version = '>= 2.6.0'
   s.extensions    = ['ext/bzip2/extconf.rb']
-  s.files         = `git ls-files -- *.md .yardopts ext lib`.split("\n")
+  s.files         = `git ls-files -- *.md COPYING BSDL .yardopts ext lib`.split("\n")
   s.require_paths = ['lib']
 
   # tests
