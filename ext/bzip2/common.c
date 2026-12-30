@@ -132,6 +132,7 @@ struct bz_exclusive_args {
 
 VALUE bz_not_busy(VALUE arg) {
     ((struct bz_shared *)arg)->busy = 0;
+    ((struct bz_shared *)arg)->owner = 0;
     return Qnil;
 }
 
@@ -144,10 +145,11 @@ static VALUE bz_exclusive_body(VALUE arg) {
     }
     bz_check_open(args->shared);
     if (args->shared->busy) {
-        /* Forked in the middle of another thread's use, so it's in no usable state */
-        rb_raise(rb_eIOError, "stream was in use by another thread when this process was forked");
+        /* Its thread is gone, because of a fork or with a fiber unfinished, so it's in no usable state */
+        rb_raise(rb_eIOError, "stream was left in the middle of something, by a fork or an unfinished fiber");
     }
     args->shared->busy = 1;
+    args->shared->owner = rb_thread_current();
     return rb_ensure(args->body, args->arg, bz_not_busy, (VALUE)args->shared);
 }
 
@@ -178,6 +180,15 @@ static VALUE bz_lock_ensure(VALUE arg) {
     return Qnil;
 }
 
+/* Whether a fiber that waits lets the other fibers of its thread run */
+static int bz_fibers_can_wait(void) {
+    VALUE fiber = rb_const_get(rb_cObject, rb_intern("Fiber"));
+    ID scheduler = rb_intern("scheduler");
+
+    return rb_respond_to(fiber, scheduler) && RTEST(rb_funcall(fiber, scheduler, 0)) &&
+        !RTEST(rb_funcall(fiber, rb_intern("blocking?"), 0));
+}
+
 static VALUE bz_synchronize(VALUE obj, struct bz_exclusive_args *args) {
     VALUE mutex = args->shared->mutex, res;
 
@@ -190,6 +201,10 @@ static VALUE bz_synchronize(VALUE obj, struct bz_exclusive_args *args) {
 
         if (RTEST(rb_funcall(mutex, rb_intern("owned?"), 0))) {
             rb_raise(rb_eIOError, "stream is already in use, by its own IO");
+        }
+        /* It would wait forever. Ruby 3.0 doesn't notice, and later ones raise a ThreadError. */
+        if (args->shared->owner == rb_thread_current() && !bz_fibers_can_wait()) {
+            rb_raise(rb_eIOError, "stream is already in use, by another fiber of this thread");
         }
         rb_ensure(bz_lock_body, (VALUE)&lock, bz_lock_ensure, (VALUE)&lock);
     }

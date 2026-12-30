@@ -26,6 +26,7 @@ extern ID id_closed, id_close, id_str, id_pid;
 struct bz_shared {
     VALUE io;          /* nil if closed */
     VALUE mutex;
+    VALUE owner;       /* the thread that uses it, or 0 */
     int busy;
 };
 

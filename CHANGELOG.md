@@ -17,7 +17,7 @@
 * Bzip2::Writer raises after a failed write, instead of leaving a gap in the data
 * Other Ruby threads run while a lot of data is compressed or decompressed, so several threads can do it at once
 * Threads can share a reader or writer, and wait for each other. An IO that uses the reader or writer it belongs to raises
-  an IOError
+  an IOError, and so does a fiber if another one of its thread is in the middle of using it, unless there's a scheduler
 * Closing a reader or writer again does nothing and returns nil
 * Take options by name: `Bzip2::Reader.new(io, small: true)`, `Bzip2::Writer.new(io, level: 9, work: 30)` and
   `Bzip2.compress(data, level: 1)`. Passing them by position still works for readers and writers

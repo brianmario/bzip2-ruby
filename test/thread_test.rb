@@ -184,4 +184,31 @@ class ThreadTest < Bzip2Test
   ensure
     trap("USR1", previous || "DEFAULT")
   end
+
+  # Ruby 3.0 waited forever, and 3.1 and up raised a ThreadError
+  def test_raises_if_another_fiber_of_the_thread_is_in_the_middle_of_it
+    out, = run_ruby(<<-'RUBY')
+      require 'stringio'
+      Thread.new { sleep 20; print "hangs"; STDOUT.flush; exit! }
+      io_class = Class.new do
+        def initialize(data) @io = StringIO.new(data) end
+        def read(length) Fiber.yield; @io.read(length) end
+        def write(data) Fiber.yield; data.bytesize end
+      end
+      try = lambda { |&block| begin; block.call; rescue IOError => e; e.class; end }
+
+      reader = Bzip2::Reader.new(io_class.new(Bzip2.compress("a\nb\n")))
+      fiber = Fiber.new { reader.gets }
+      fiber.resume
+      results = [try.call { reader.gets }, try.call { reader.close }, Fiber.new { try.call { reader.read } }.resume]
+      results << fiber.resume << reader.gets
+
+      writer = Bzip2::Writer.new(io_class.new(""))
+      fiber = Fiber.new { writer.write("a"); writer.flush; :flushed }
+      fiber.resume
+      results << try.call { writer.flush } << fiber.resume
+      print results.inspect
+    RUBY
+    assert_includes out, '[IOError, IOError, IOError, "a\n", "b\n", IOError, :flushed]'
+  end
 end

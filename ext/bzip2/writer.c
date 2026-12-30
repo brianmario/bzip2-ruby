@@ -41,6 +41,7 @@ static void bz_out_mark(void *ptr) {
 
     rb_gc_mark(out->shared.io);
     rb_gc_mark(out->shared.mutex);
+    rb_gc_mark(out->shared.owner);
     rb_gc_mark(out->pid);
 }
 

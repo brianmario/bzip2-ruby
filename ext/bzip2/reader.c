@@ -41,6 +41,7 @@ static void bz_reader_mark(void *ptr) {
 
     rb_gc_mark(r->shared.io);
     rb_gc_mark(r->shared.mutex);
+    rb_gc_mark(r->shared.owner);
     rb_gc_mark(r->in);
 }
 
