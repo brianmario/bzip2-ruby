@@ -15,7 +15,7 @@ module Bzip2
   #
   #     Bzip2::Writer.open('file'){ |f| f << data }
   #
-  #     writer = Bzip2::Writer.new File.open('file')
+  #     writer = Bzip2::Writer.new File.open('file', 'wb')
   #
   # And output data as a string
   #
@@ -32,9 +32,9 @@ module Bzip2
     # Append some data to this buffer, returning the buffer so this method can
     # be chained
     #
-    #   writer = Bzip2::Writer.new
-    #   writer << 'asdf' << 1 << obj << 'a'
-    #   writer.flush
+    #     writer = Bzip2::Writer.new
+    #     writer << 'asdf' << 1 << obj << 'a'
+    #     writer.flush
     #
     # @param [#to_s] data anything responding to #to_s
     # @see IO#<<
@@ -57,7 +57,7 @@ module Bzip2
     # Prints data to this buffer with the specified format.
     #
     # @see Kernel#sprintf
-    def printf format, *ojbs
+    def printf format, *objs
     end
 
   end

@@ -6,8 +6,4 @@ module Bzip2
     alias :bunzip2 :uncompress
     alias :decompress :uncompress
   end
-
-  # @private
-  class InternalStr
-  end
 end

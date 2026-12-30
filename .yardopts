@@ -1,1 +1,7 @@
 --no-private
+--markup markdown
+--readme README.md
+-
+CHANGELOG.md
+COPYING.md
+BSDL.md
