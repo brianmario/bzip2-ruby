@@ -167,10 +167,10 @@ class ThreadTest < Bzip2Test
   end
 
   def test_works_in_signal_handlers
-    skip "needs signals" unless Signal.list.key?("USR1")
     writer = Bzip2::Writer.new
     result = nil
-    previous = trap("USR1") do
+    signal = Signal.list.key?("USR1") ? "USR1" : "INT" # Windows has no USR1
+    previous = trap(signal) do
       begin
         writer << "data"
         result = [Bzip2.uncompress(Bzip2.compress("a")), Bzip2.uncompress(writer.close)]
@@ -178,11 +178,11 @@ class ThreadTest < Bzip2Test
         result = error
       end
     end
-    Process.kill("USR1", Process.pid)
+    Process.kill(signal, Process.pid)
     100.times { result ? break : sleep(0.01) }
     assert_equal ["a", "data"], result
   ensure
-    trap("USR1", previous || "DEFAULT")
+    trap(signal, previous || "DEFAULT")
   end
 
   # Ruby 3.0 waited forever, and 3.1 and up raised a ThreadError

@@ -3,7 +3,8 @@
 ## Installation
 
 It needs Ruby 2.6 or newer, and libbz2 with its header files (`libbz2-dev` on Debian and Ubuntu, `bzip2-devel` on
-Fedora, part of Xcode's command line tools on macOS).
+Fedora, part of Xcode's command line tools on macOS). On Windows, RubyInstaller with DevKit
+installs it with the gem.
 
 `gem install bzip2-ruby`
 
@@ -51,6 +52,9 @@ reader.readline # => raises Bzip2::EOZError
 Bzip2::Reader.open('file'){ |f| puts f.read }
 Bzip2::Reader.open('file', small: true){ |f| puts f.read } # slower, uses less memory
 ```
+
+If you open the file yourself, use `'wb'` and `'rb'`. Without the `b`, Windows changes the line endings, which damages
+the data. `Bzip2::Writer.open` and `Bzip2::Reader.open` take care of that.
 
 ## Development
 

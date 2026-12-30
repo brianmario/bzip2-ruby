@@ -108,7 +108,7 @@ static int bz_read_input(struct bz_reader *r) {
         return 0;
     }
     if (bz_in_left(r)) {
-        VALUE rest = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
+        VALUE rest = rb_str_new(RSTRING_PTR(r->in) + r->in_off, bz_str_len(bz_in_left(r)));
 
         str = rb_str_cat(rest, RSTRING_PTR(str), RSTRING_LEN(str));
     }
@@ -246,7 +246,7 @@ static int bz_fill(struct bz_reader *r) {
 }
 
 static VALUE bz_take(struct bz_reader *r, size_t n) {
-    VALUE str = rb_str_new(r->buf + r->pos, (long)n);
+    VALUE str = rb_str_new(r->buf + r->pos, bz_str_len(n));
 
     r->pos += n;
     return str;
@@ -297,7 +297,7 @@ static VALUE bz_read_body(VALUE arg) {
             avail = (size_t)(args->n - RSTRING_LEN(res));
         }
         if (avail) {
-            rb_str_cat(res, r->buf + r->pos, (long)avail);
+            rb_str_cat(res, r->buf + r->pos, bz_str_len(avail));
             r->pos += avail;
         } else if (!bz_fill(r)) {
             break;
@@ -947,7 +947,7 @@ static VALUE bz_unused_body(VALUE arg) {
     if (r->state != BZ_DONE) {
         return Qnil;
     }
-    res = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
+    res = rb_str_new(RSTRING_PTR(r->in) + r->in_off, bz_str_len(bz_in_left(r)));
     r->in_off = (size_t)RSTRING_LEN(r->in);
     return res;
 }
@@ -968,7 +968,7 @@ static VALUE bz_reader_unused(VALUE obj) {
 static VALUE bz_set_unused_body(VALUE arg) {
     struct bz_str_args *args = (struct bz_str_args *)arg;
     struct bz_reader *r = args->r;
-    VALUE in = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
+    VALUE in = rb_str_new(RSTRING_PTR(r->in) + r->in_off, bz_str_len(bz_in_left(r)));
 
     rb_str_cat(in, RSTRING_PTR(args->str), RSTRING_LEN(args->str));
     r->in = rb_str_new_frozen(in);

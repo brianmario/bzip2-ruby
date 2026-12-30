@@ -310,9 +310,10 @@ class ReaderTest < Bzip2Test
   end
 
   def test_treats_a_file_name_as_a_name_not_as_a_command
-    assert_raises(Errno::ENOENT) { Bzip2::Reader.open("|echo hello") }
-    assert_raises(Errno::ENOENT) { Bzip2::Reader.foreach("|echo hello") {} }
-    assert_raises(Errno::ENOENT) { Bzip2::Reader.readlines("|echo hello") }
+    errors = [Errno::ENOENT, Errno::EINVAL] # Windows says that the name is invalid
+    assert_raises(*errors) { Bzip2::Reader.open("|echo hello") }
+    assert_raises(*errors) { Bzip2::Reader.foreach("|echo hello") {} }
+    assert_raises(*errors) { Bzip2::Reader.readlines("|echo hello") }
   end
 
   def test_raises_when_the_io_uses_the_reader_its_being_read_by

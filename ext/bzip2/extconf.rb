@@ -1,6 +1,9 @@
 # encoding: UTF-8
 require 'mkmf'
 
+# The headers of Ruby 2 aren't valid in C23, the default since GCC 15
+$CFLAGS << ' -std=gnu11' if RUBY_VERSION < '3' && try_cflags('-std=gnu11')
+
 dir_config('bz2')
 
 unless have_header('bzlib.h') && have_library('bz2', 'BZ2_bzDecompressInit', 'bzlib.h')
@@ -9,5 +12,6 @@ unless have_header('bzlib.h') && have_library('bz2', 'BZ2_bzDecompressInit', 'bz
 end
 
 have_func('rb_funcallv_kw', 'ruby.h')
+have_type('rb_len_t', 'ruby.h')
 
 create_makefile('bzip2/bzip2')

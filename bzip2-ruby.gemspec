@@ -9,7 +9,8 @@ Gem::Specification.new do |s|
   s.homepage = 'https://github.com/brianmario/bzip2-ruby'
   s.summary  = 'Ruby C bindings to libbzip2.'
   s.metadata = {
-    'changelog_uri' => 'https://github.com/brianmario/bzip2-ruby/blob/master/CHANGELOG.md'
+    'changelog_uri' => 'https://github.com/brianmario/bzip2-ruby/blob/master/CHANGELOG.md',
+    'msys2_mingw_dependencies' => 'bzip2' # RubyInstaller installs it on Windows
   }
 
   s.required_ruby_version = '>= 2.6.0'

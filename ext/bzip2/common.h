@@ -23,6 +23,22 @@
 #endif
 #include <bzlib.h>
 
+/* What Ruby counts the bytes of a String in. On Windows, a long only has 32 bits */
+#ifdef HAVE_TYPE_RB_LEN_T
+typedef rb_len_t bz_len_t;
+#else
+typedef long bz_len_t;
+#endif
+
+static inline bz_len_t bz_str_len(size_t n) {
+    bz_len_t len = (bz_len_t)n;
+
+    if (len < 0 || (size_t)len != n) {
+        rb_raise(rb_eArgError, "too much data for a String");
+    }
+    return len;
+}
+
 /* The underlying IO was opened by this object, so it also closes it */
 #define BZ2_RB_CLOSE    1
 /* There is no underlying IO, only a String */

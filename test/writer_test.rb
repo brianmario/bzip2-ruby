@@ -26,13 +26,12 @@ class WriterTest < Bzip2Test
   end
 
   def test_doesnt_immediately_flush_the_data_when_written_to
-    io = File.new(file, "w")
+    io = File.new(file, "wb")
     bz2 = Bzip2::Writer.new(io)
     bz2 << 1 << "\n" << Dummy.new << "\n" << "cat\n"
     bz = Bzip2::Reader.new(file)
     assert_raises(Bzip2::Error) { bz.gets }
-    bz = Bzip2::Reader.open(file)
-    assert_raises(Bzip2::Error) { bz.gets }
+    Bzip2::Reader.open(file) { |reader| assert_raises(Bzip2::Error) { reader.gets } }
     bz2.close
     io.close
     Bzip2::Reader.open(file) { |reader| assert_equal("1\ndummy\ncat\n", reader.read) }

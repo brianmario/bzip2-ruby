@@ -33,7 +33,8 @@
 * Passing a mode like "rb" to Bzip2::Reader.open no longer turns on the slower mode that uses less memory
 * Bzip2::Reader#each, #each_byte and .foreach return an enumerator without a block
 * Bzip2::Writer#write takes several arguments, and #putc returns 1 as documented
-* Fail with a clear message when libbz2 isn't installed
+* Fail with a clear message when libbz2 isn't installed. On Windows, RubyInstaller now installs it with the gem
+* On Windows, raise if a line is too long for a String, instead of returning part of it
 * Bring back `require 'bzip2-ruby'`
 * Add the license to the gemspec
 
