@@ -17,6 +17,26 @@ class ThreadTest < Bzip2Test
     end
   end
 
+  def test_other_threads_run_while_a_single_block_is_uncompressed
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "file")
+      File.binwrite(path, bzip2(noise(790_000)))
+      [Bzip2::Reader.new(File.binread(path)), Bzip2::Reader.open(path)].each do |reader|
+        running = true
+        count = 0
+        counter = Thread.new { count += 1 while running }
+        Thread.pass until count > 0
+        before = count
+        reader.getc
+        found = count - before
+        running = false
+        counter.join
+        reader.close
+        assert_operator found, :>, 1000
+      end
+    end
+  end
+
   def test_threads_can_share_a_writer
     [StringIO.new("".b), nil].each do |io|
       writer = Bzip2::Writer.new(io, level: 1)

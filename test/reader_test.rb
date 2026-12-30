@@ -508,7 +508,7 @@ class ReaderTest < Bzip2Test
     require 'objspace'
     sizes = ["rb", false, true, { small: true }].map do |small|
       Bzip2::Reader.open(@file, *(small unless small.is_a?(Hash)), **(small.is_a?(Hash) ? small : {})) do |reader|
-        reader.unused = bzip2(noise(100_000))
+        reader.unused = bzip2(noise(300_000))
         reader.read(1)
         ObjectSpace.memsize_of(reader)
       end

@@ -181,8 +181,19 @@ int bz_run(int (*step)(void *, int), void *arg, int action, enum bz_release rele
     } else
 #endif
     if (release != BZ_HOLD) {
-        /* Does nothing if there's a signal, or an exception from another thread */
-        rb_thread_call_without_gvl2(bz_run_step, &s, NULL, NULL);
+        int tries;
+
+        /*
+         * Does nothing if there's a signal, an exception from another thread, or
+         * just the end of this one's time slice. Where the first two have to
+         * wait, such as in a signal handler, trying again wouldn't ever help.
+         */
+        for (tries = 0; tries < 3 && !s.done; tries++) {
+            if (tries) {
+                rb_thread_check_ints();
+            }
+            rb_thread_call_without_gvl2(bz_run_step, &s, NULL, NULL);
+        }
     }
     if (!s.done) {
         rb_thread_check_ints();

@@ -9,6 +9,8 @@
 
 /* How much to decompress at a time, once it turns out that there's a lot */
 #define BZ_RB_MAX_FILL (4 * 1024 * 1024)
+#define BZ_RB_RELEASE_IN 65536
+#define BZ_RB_RELEASE_OUT 131072
 
 enum bz_reader_state {
     BZ_FRESH,   /* nothing read yet */
@@ -26,6 +28,7 @@ struct bz_reader {
     char *buf;         /* decompressed data, unread from `pos` up to `len` */
     size_t pos, len, cap;
     size_t fill;       /* how much room to make for the next step */
+    int filled;        /* the last step used all of its room, so there's more to come */
     LONG_LONG total;   /* bytes decompressed so far */
     enum bz_reader_state state;
     int error, small, flags, read_size;
@@ -184,19 +187,10 @@ static int bz_fill(struct bz_reader *r) {
         r->len -= r->pos;
         r->pos = 0;
     }
-    if (r->cap - r->len < r->fill) {
-        size_t cap = r->cap * 2;
-
-        if (cap < r->len + r->fill) {
-            cap = r->len + r->fill;
-        }
-        REALLOC_N(r->buf, char, cap);
-        r->cap = cap;
-    }
     while (1) {
         size_t left, room, out;
         unsigned int in_chunk, out_chunk;
-        int err, raised;
+        int err, raised, large;
 
         rb_thread_check_ints();
         bz_reader_settle(r);
@@ -214,6 +208,23 @@ static int bz_fill(struct bz_reader *r) {
         }
 
         left = bz_in_left(r);
+        /*
+         * The step that has all of a block's input does most of the work for it,
+         * even if there's little room for the output. This makes that one release.
+         */
+        large = r->bzs.total_in_lo32 + left >= BZ_RB_RELEASE_IN;
+        if (large && r->fill < BZ_RB_RELEASE_OUT) {
+            r->fill = BZ_RB_RELEASE_OUT;
+        }
+        if (r->cap - r->len < r->fill) {
+            size_t cap = r->cap * 2;
+
+            if (cap < r->len + r->fill) {
+                cap = r->len + r->fill;
+            }
+            REALLOC_N(r->buf, char, cap);
+            r->cap = cap;
+        }
         room = r->cap - r->len;
         in_chunk = left > INT_MAX ? INT_MAX : (unsigned int)left;
         out_chunk = room > INT_MAX ? INT_MAX : (unsigned int)room;
@@ -222,7 +233,7 @@ static int bz_fill(struct bz_reader *r) {
         r->bzs.next_out = r->buf + r->len;
         r->bzs.avail_out = out_chunk;
         err = bz_run(bz_decompress_step, &r->bzs, 0,
-            in_chunk >= 4096 && out_chunk >= 131072 ? BZ_OFFLOAD : BZ_HOLD, &raised);
+            (in_chunk >= 4096 || (large && r->filled)) && out_chunk >= BZ_RB_RELEASE_OUT ? BZ_OFFLOAD : BZ_HOLD, &raised);
         r->in_off += in_chunk - r->bzs.avail_in;
         out = out_chunk - r->bzs.avail_out;
         r->len += out;
@@ -233,7 +244,8 @@ static int bz_fill(struct bz_reader *r) {
             r->error = err;
             bz_reader_end(r, BZ_FAILED);
         }
-        if (out == room && r->fill < BZ_RB_MAX_FILL) {
+        r->filled = out == room;
+        if (r->filled && r->fill < BZ_RB_MAX_FILL) {
             r->fill *= 4;
         }
         if (raised) {
