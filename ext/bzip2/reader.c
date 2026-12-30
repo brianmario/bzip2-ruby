@@ -260,10 +260,11 @@ static void bz_put_back(struct bz_reader *r, const char *ptr, size_t n) {
 
 struct bz_read_args {
     struct bz_reader *r;
-    long n;            /* bytes to read, or -1 for all */
+    long n;            /* bytes to read at most, or -1 for no limit */
     const char *sep;
     size_t sep_len;
     int paragraph;
+    int found;         /* set if the line ends with the separator */
 };
 
 static VALUE bz_read_body(VALUE arg) {
@@ -314,7 +315,7 @@ static void bz_skip_newlines(struct bz_reader *r) {
 static VALUE bz_gets_body(VALUE arg) {
     struct bz_read_args *args = (struct bz_read_args *)arg;
     struct bz_reader *r = args->r;
-    size_t scanned = 0;
+    size_t scanned = 0, limit = args->n < 0 ? SIZE_MAX : (size_t)args->n;
     VALUE res;
 
     if (args->paragraph) {
@@ -322,6 +323,10 @@ static VALUE bz_gets_body(VALUE arg) {
     }
     while (1) {
         size_t avail = r->len - r->pos;
+
+        if (avail > limit) {
+            avail = limit;
+        }
 
         while (avail - scanned >= args->sep_len) {
             const char *start = r->buf + r->pos + scanned;
@@ -338,9 +343,14 @@ static VALUE bz_gets_body(VALUE arg) {
                     bz_skip_newlines(r);
                 }
                 r->lineno++;
+                args->found = 1;
                 return res;
             }
             scanned++;
+        }
+        if (avail == limit) {
+            r->lineno++;
+            return bz_take(r, limit);
         }
         if (!bz_fill(r)) {
             break;
@@ -353,23 +363,71 @@ static VALUE bz_gets_body(VALUE arg) {
     return bz_take(r, r->len - r->pos);
 }
 
-static VALUE bz_reader_line(int argc, VALUE *argv, VALUE obj) {
-    struct bz_read_args args = { 0 };
-    VALUE sep = rb_rs, res;
+/* The arguments of #gets and the like: ([sep], [limit], chomp: false), as in IO */
+struct bz_line_args {
+    VALUE sep;
+    long limit;
+    int chomp;
+};
 
-    rb_check_arity(argc, 0, 1);
-    if (argc) {
-        sep = argv[0];
-        if (!NIL_P(sep)) {
-            Check_Type(sep, T_STRING);
+static struct bz_line_args bz_parse_line_args(int argc, VALUE *argv) {
+    struct bz_line_args line = { rb_rs, -1, 0 };
+
+    if (argc && RB_TYPE_P(argv[argc - 1], T_HASH)) {
+        static ID chomp;
+        VALUE value;
+
+        if (!chomp) {
+            chomp = rb_intern("chomp");
+        }
+        /* This removes the keys it finds, and an enumerator uses the Hash again */
+        rb_get_kwargs(rb_obj_dup(argv[--argc]), &chomp, 0, 1, &value);
+        line.chomp = value != Qundef && RTEST(value);
+    }
+    rb_check_arity(argc, 0, 2);
+    if (argc == 2 || (argc == 1 && (NIL_P(argv[0]) || RB_TYPE_P(argv[0], T_STRING)))) {
+        line.sep = argv[0];
+        if (!NIL_P(line.sep)) {
+            Check_Type(line.sep, T_STRING);
+        }
+        argc--;
+        argv++;
+    }
+    if (argc && !NIL_P(argv[0])) {
+        line.limit = NUM2LONG(argv[0]);
+        if (line.limit < 0) {
+            line.limit = -1;
         }
     }
+    if (!NIL_P(line.sep)) {
+        line.sep = rb_str_new_frozen(line.sep);
+    }
+    return line;
+}
+
+/* Reading lines of no length would never end */
+static struct bz_line_args bz_parse_lines_args(int argc, VALUE *argv) {
+    struct bz_line_args line = bz_parse_line_args(argc, argv);
+
+    if (line.limit == 0) {
+        rb_raise(rb_eArgError, "invalid limit: 0");
+    }
+    return line;
+}
+
+static VALUE bz_read_line(VALUE obj, const struct bz_line_args *line) {
+    struct bz_read_args args = { 0 };
+    VALUE sep = line->sep, res;
+
+    args.r = bz_get_reader(obj);
+    if (line->limit == 0) {
+        return rb_str_new(0, 0);
+    }
     if (NIL_P(sep)) {
-        res = bz_read_bytes(obj, -1);
+        res = bz_read_bytes(obj, line->limit);
         return NIL_P(res) || RSTRING_LEN(res) == 0 ? Qnil : res;
     }
-    sep = rb_str_new_frozen(sep);
-    args.r = bz_get_reader(obj);
+    args.n = line->limit;
     args.sep = RSTRING_PTR(sep);
     args.sep_len = (size_t)RSTRING_LEN(sep);
     if (args.sep_len == 0) {
@@ -378,6 +436,10 @@ static VALUE bz_reader_line(int argc, VALUE *argv, VALUE obj) {
         args.paragraph = 1;
     }
     res = bz_exclusive(obj, &args.r->busy, bz_gets_body, (VALUE)&args);
+    if (line->chomp && args.found) {
+        /* This also removes the \r of \r\n, as IO does */
+        res = rb_funcall(res, rb_intern("chomp"), 1, sep);
+    }
     RB_GC_GUARD(sep);
     return res;
 }
@@ -549,7 +611,8 @@ static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
     r->io = io;
     r->in = in;
     r->in_off = 0;
-    r->small = RTEST(small);
+    /* People pass a mode here, such as "rb", as if this were File.open */
+    r->small = RTEST(small) && !RB_TYPE_P(small, T_STRING);
     r->flags = flags;
     r->lineno = 0;
     r->total = 0;
@@ -558,7 +621,7 @@ static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
 
 /*
  * call-seq:
- *    read(len = nil)
+ *    read(len = nil, buffer = nil)
  *
  * Read decompressed data from the stream.
  *
@@ -569,18 +632,27 @@ static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
  *    reached
  * @param [Integer] len the number of decompressed bytes which should be read.
  *    If nothing is specified, the entire stream is read
+ * @param [String] buffer a string to put the data in and return, instead of a new one
  */
 VALUE bz_reader_read(int argc, VALUE *argv, VALUE obj) {
     long n = -1;
+    VALUE res;
 
-    rb_check_arity(argc, 0, 1);
+    rb_check_arity(argc, 0, 2);
     if (argc && !NIL_P(argv[0])) {
         n = NUM2LONG(argv[0]);
         if (n < 0) {
             rb_raise(rb_eArgError, "negative length %ld given", n);
         }
     }
-    return bz_read_bytes(obj, n);
+    if (argc < 2 || NIL_P(argv[1])) {
+        return bz_read_bytes(obj, n);
+    }
+    StringValue(argv[1]);
+    rb_str_modify(argv[1]);
+    res = bz_read_bytes(obj, n);
+    rb_str_replace(argv[1], NIL_P(res) ? rb_str_new(0, 0) : res);
+    return NIL_P(res) ? Qnil : argv[1];
 }
 
 /*
@@ -690,7 +762,7 @@ static VALUE bz_reader_readchar(VALUE obj) {
 
 /*
  * call-seq:
- *    gets(sep = "\n")
+ *    gets(sep = "\n", limit = nil, chomp: false)
  *
  * Reads a line from the stream until the separator is reached. This does not
  * throw an exception, but rather returns nil if an eoz/eof error occurs
@@ -704,7 +776,8 @@ static VALUE bz_reader_readchar(VALUE obj) {
  * @see Bzip2::Reader#readline
  */
 static VALUE bz_reader_gets_m(int argc, VALUE *argv, VALUE obj) {
-    VALUE str = bz_reader_line(argc, argv, obj);
+    struct bz_line_args args = bz_parse_line_args(argc, argv);
+    VALUE str = bz_read_line(obj, &args);
 
     if (!NIL_P(str)) {
         rb_lastline_set(str);
@@ -714,7 +787,7 @@ static VALUE bz_reader_gets_m(int argc, VALUE *argv, VALUE obj) {
 
 /*
  * call-seq:
- *    readline(sep = "\n")
+ *    readline(sep = "\n", limit = nil, chomp: false)
  *
  * Reads one line from the stream and returns it (including the separator)
  *
@@ -740,7 +813,7 @@ static VALUE bz_reader_readline(int argc, VALUE *argv, VALUE obj) {
 
 /*
  * call-seq:
- *    readlines(sep = "\n")
+ *    readlines(sep = "\n", limit = nil, chomp: false)
  *
  * Reads the lines of the files and returns the result as an array.
  *
@@ -751,9 +824,10 @@ static VALUE bz_reader_readline(int argc, VALUE *argv, VALUE obj) {
  * @see Bzip2::Reader.readlines
  */
 static VALUE bz_reader_readlines(int argc, VALUE *argv, VALUE obj) {
+    struct bz_line_args args = bz_parse_lines_args(argc, argv);
     VALUE line, ary = rb_ary_new();
 
-    while (!NIL_P(line = bz_reader_line(argc, argv, obj))) {
+    while (!NIL_P(line = bz_read_line(obj, &args))) {
         rb_ary_push(ary, line);
     }
     return ary;
@@ -761,7 +835,7 @@ static VALUE bz_reader_readlines(int argc, VALUE *argv, VALUE obj) {
 
 /*
  * call-seq:
- *    each(sep = "\n", &block)
+ *    each(sep = "\n", limit = nil, chomp: false, &block)
  *
  * Iterates over the lines of the stream.
  *
@@ -771,10 +845,12 @@ static VALUE bz_reader_readlines(int argc, VALUE *argv, VALUE obj) {
  * @see Bzip2::Reader.foreach
  */
 static VALUE bz_reader_each_line(int argc, VALUE *argv, VALUE obj) {
+    struct bz_line_args args;
     VALUE line;
 
     RETURN_ENUMERATOR(obj, argc, argv);
-    while (!NIL_P(line = bz_reader_line(argc, argv, obj))) {
+    args = bz_parse_lines_args(argc, argv);
+    while (!NIL_P(line = bz_read_line(obj, &args))) {
         rb_yield(line);
     }
     return obj;
@@ -933,7 +1009,7 @@ static VALUE bz_readlines_body(VALUE arg) {
 static VALUE bz_with_file(int argc, VALUE *argv, VALUE klass, VALUE (*body)(VALUE)) {
     struct foreach_arg args;
 
-    rb_check_arity(argc, 1, 2);
+    rb_check_arity(argc, 1, 4);
     args.argc = argc - 1;
     args.argv = argv + 1;
     args.reader = bz_reader_open_file(1, argv, klass);
@@ -1061,8 +1137,10 @@ void Init_bzip2_reader(VALUE bz_mBzip2) {
     rb_define_method(bz_cReader, "ungetc",      bz_reader_ungetc,     1);
     rb_define_method(bz_cReader, "ungets",      bz_reader_ungets,     1);
     rb_define_method(bz_cReader, "getc",        bz_reader_getc,       0);
+    rb_define_method(bz_cReader, "getbyte",     bz_reader_getc,       0);
     rb_define_method(bz_cReader, "gets",        bz_reader_gets_m,    -1);
     rb_define_method(bz_cReader, "readchar",    bz_reader_readchar,   0);
+    rb_define_method(bz_cReader, "readbyte",    bz_reader_readchar,   0);
     rb_define_method(bz_cReader, "readline",    bz_reader_readline,  -1);
     rb_define_method(bz_cReader, "readlines",   bz_reader_readlines, -1);
     rb_define_method(bz_cReader, "each",        bz_reader_each_line, -1);

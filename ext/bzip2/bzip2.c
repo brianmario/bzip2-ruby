@@ -45,7 +45,7 @@ static VALUE bz_uncompress(VALUE self, VALUE data) {
 }
 
 void Init_bzip2(void) {
-    VALUE bz_mBzip2, bz_mBzip2Singleton;
+    VALUE bz_mBzip2;
 
     id_new    = rb_intern("new");
     id_write  = rb_intern("write");
@@ -61,12 +61,11 @@ void Init_bzip2(void) {
     bz_eError    = rb_define_class_under(bz_mBzip2, "Error", rb_eIOError);
     bz_eEOZError = rb_define_class_under(bz_mBzip2, "EOZError", bz_eError);
 
-    bz_mBzip2Singleton = rb_singleton_class(bz_mBzip2);
     rb_define_singleton_method(bz_mBzip2, "compress",   bz_compress,    1);
+    rb_define_singleton_method(bz_mBzip2, "bzip2",      bz_compress,    1);
     rb_define_singleton_method(bz_mBzip2, "uncompress", bz_uncompress,  1);
-    rb_define_alias(bz_mBzip2Singleton, "bzip2",      "compress");
-    rb_define_alias(bz_mBzip2Singleton, "decompress", "uncompress");
-    rb_define_alias(bz_mBzip2Singleton, "bunzip2",    "uncompress");
+    rb_define_singleton_method(bz_mBzip2, "decompress", bz_uncompress,  1);
+    rb_define_singleton_method(bz_mBzip2, "bunzip2",    bz_uncompress,  1);
 
     Init_bzip2_writer(bz_mBzip2);
     Init_bzip2_reader(bz_mBzip2);

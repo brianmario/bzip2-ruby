@@ -18,6 +18,7 @@ Gem::Specification.new do |s|
   s.require_paths = ['lib']
 
   # tests
+  s.add_development_dependency 'csv'
   s.add_development_dependency 'rake'
   s.add_development_dependency 'rake-compiler', '~> 1.2'
   s.add_development_dependency 'minitest', '>= 5'

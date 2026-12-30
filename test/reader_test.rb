@@ -430,6 +430,81 @@ class ReaderTest < Bzip2Test
     assert_equal ["a\n", "b\n"], Bzip2::Reader.new(bzip2("a\nb\n")).each.to_a
     assert_equal [97, 98], Bzip2::Reader.new(bzip2("ab")).each_byte.to_a
     assert_equal @data, Bzip2::Reader.foreach(@file).to_a
+
+    lines = Bzip2::Reader.foreach(@file, chomp: true)
+    2.times { assert_equal @data.map(&:chomp), lines.to_a }
+  end
+
+  def test_takes_the_same_line_arguments_as_io
+    data = "one\r\ntwo\n\n\nthree and more\n\nx" + "y" * 40_000 + "\nlast"
+    File.binwrite(@file, data)
+    [[], ["\n"], [""], [nil], ["e"], ["\r\n"], [5], [nil, 5], ["\n", 4], ["e", 100], ["absent", 20_000], [-1]].each do |args|
+      [{}, { chomp: true }].each do |options|
+        next if args == [""] && options.any? # IO's result depends on the Ruby version
+        expected = File.open(@file, "rb") { |io| io.readlines(*args, **options) }
+        assert_equal expected, Bzip2::Reader.new(bzip2(data)).readlines(*args, **options), [args, options].inspect
+        assert_equal expected, Bzip2::Reader.new(bzip2(data)).each(*args, **options).to_a
+      end
+    end
+    assert_equal %w[one two three], Bzip2::Reader.new(bzip2("one\n\n\ntwo\n\nthree")).readlines("", chomp: true)
+  end
+
+  def test_line_limits
+    assert_equal "", Bzip2::Reader.new(bzip2("abc")).gets(0)
+    assert_raises(ArgumentError) { Bzip2::Reader.new(bzip2("abc")).readlines(0) }
+    assert_raises(ArgumentError) { Bzip2::Reader.new(bzip2("abc")).each(0) { } }
+    assert_raises(ArgumentError) { Bzip2::Reader.new(bzip2("abc")).gets(chop: true) }
+    assert_raises(TypeError) { Bzip2::Reader.new(bzip2("abc")).gets(:a) }
+  end
+
+  def test_reads_into_a_buffer
+    reader = Bzip2::Reader.new(bzip2("abcdef"))
+    buffer = "old contents".dup
+    assert_same buffer, reader.read(4, buffer)
+    assert_equal "abcd", buffer
+    assert_same buffer, reader.read(nil, buffer)
+    assert_equal "ef", buffer
+    assert_nil reader.read(1, buffer)
+    assert_equal "", buffer
+    assert_raises(RuntimeError) { Bzip2::Reader.new(bzip2("abc")).read(1, "frozen".freeze) }
+  end
+
+  def test_works_with_io_copy_stream
+    data = noise(100_000)
+    out = StringIO.new("".b)
+    assert_equal data.size, IO.copy_stream(Bzip2::Reader.new(bzip2(data)), out)
+    assert_equal data, out.string
+  end
+
+  def test_works_with_csv
+    begin
+      require 'csv'
+    rescue LoadError
+      skip 'needs csv'
+    end
+    assert_equal [%w[a b], ["1", "2\n3"]], CSV.new(Bzip2::Reader.new(bzip2("a,b\r\n1,\"2\n3\"\r\n"))).read
+  end
+
+  def test_isnt_slowed_down_by_a_mode
+    # A true second argument means to use less memory, at half the speed
+    require 'objspace'
+    sizes = ["rb", false, true].map do |small|
+      Bzip2::Reader.open(@file, small) do |reader|
+        reader.unused = bzip2(noise(100_000))
+        reader.read(1)
+        ObjectSpace.memsize_of(reader)
+      end
+    end
+    assert_equal sizes[1], sizes[0]
+    assert_operator sizes[2], :<, sizes[1]
+  end
+
+  def test_reads_bytes_under_ios_names
+    reader = Bzip2::Reader.new(bzip2("ab"))
+    assert_equal 97, reader.getbyte
+    assert_equal 98, reader.readbyte
+    assert_nil reader.getbyte
+    assert_raises(Bzip2::EOZError) { reader.readbyte }
   end
 
   def test_knows_its_position

@@ -17,6 +17,10 @@
 * Bzip2::Writer raises after a failed write, instead of leaving a gap in the data
 * Using a reader or writer from two threads at once raises an IOError
 * Add Bzip2::Reader#pos and #tell, which Gem::Package::TarReader needs
+* Bzip2::Reader#gets, #readline, #readlines, #each and the class methods take a limit and `chomp: true`, and #read takes a
+  buffer, as in IO. This makes IO.copy_stream and CSV work with a reader
+* Add Bzip2::Reader#getbyte and #readbyte. They do the same as #getc and #readchar, which return bytes as well
+* Passing a mode like "rb" to Bzip2::Reader.open no longer turns on the slower mode that uses less memory
 * Bzip2::Reader#each, #each_byte and .foreach return an enumerator without a block
 * Bzip2::Writer#write takes several arguments, and #putc returns 1 as documented
 * Fail with a clear message when libbz2 isn't installed
