@@ -15,7 +15,7 @@ module Bzip2
   #
   #     Bzip2::Writer.open('file'){ |f| f << data }
   #
-  #     writer = Bzip2::Writer.new File.open('file')
+  #     writer = Bzip2::Writer.new File.open('file', 'wb')
   #
   # And output data as a string
   #

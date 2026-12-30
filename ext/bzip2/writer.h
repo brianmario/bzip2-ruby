@@ -1,22 +1,10 @@
 #ifndef _RB_BZIP2_WRITER_H_
 #define _RB_BZIP2_WRITER_H_
 
-#include <ruby.h>
 #include "common.h"
 
-int bz_writer_internal_flush(struct bz_file *bzf);
-
-/* Instance methods */
+VALUE bz_writer_write_str(VALUE obj, VALUE str);
 VALUE bz_writer_close(VALUE obj);
-VALUE bz_writer_close_bang(VALUE obj);
-VALUE bz_writer_closed(VALUE obj);
-VALUE bz_writer_flush(VALUE obj);
-VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj);
-VALUE bz_writer_write(VALUE obj, VALUE a);
-VALUE bz_writer_putc(VALUE obj, VALUE a);
-
-/* Class methods */
-VALUE bz_writer_s_alloc(VALUE obj);
-VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE obj);
+void Init_bzip2_writer(VALUE bz_mBzip2);
 
 #endif

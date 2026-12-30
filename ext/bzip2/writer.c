@@ -1,143 +1,216 @@
-#include <ruby.h>
-#include <unistd.h>
-#include "common.h"
 #include "writer.h"
 
-struct bz_iv * bz_find_struct(VALUE obj, void *ptr, int *posp) {
-    struct bz_iv *bziv;
-    int i;
+/*
+ * What a writer needs to finish its stream lives in an object of its own, which
+ * is also the writer's finalizer. Ruby runs finalizers when the writer has been
+ * collected, or at exit, at a point where it's safe to call methods on the
+ * underlying IO. That isn't safe in the functions that free memory during GC.
+ */
+struct bz_stream_out {
+    bz_stream bzs;
+    VALUE io, pid;
+    int blocks, work, flags;
+    int active, failed, used, busy;
+    char buf[BZ_RB_BLOCKSIZE];
+};
 
-    for (i = 0; i < RARRAY_LEN(bz_internal_ary); i++) {
-        Data_Get_Struct(RARRAY_PTR(bz_internal_ary)[i], struct bz_iv, bziv);
-        if (ptr) {
-#ifndef RUBY_19_COMPATIBILITY
-            if (TYPE(bziv->io) == T_FILE && RFILE(bziv->io)->fptr == (OpenFile *)ptr) {
-#else
-            if (TYPE(bziv->io) == T_FILE && RFILE(bziv->io)->fptr == (rb_io_t *)ptr) {
-#endif
-                if (posp) {
-                    *posp = i;
-                }
-                return bziv;
-            } else if (TYPE(bziv->io) == T_DATA && DATA_PTR(bziv->io) == ptr) {
-                    if (posp) *posp = i;
-                    return bziv;
-            }
-        } else if (bziv->io == obj) {
-            if (posp) *posp = i;
-            return bziv;
-        }
-    }
-    if (posp) *posp = -1;
-    return 0;
+struct bz_writer {
+    VALUE out;
+};
+
+static VALUE bz_cStreamOut;
+
+static size_t bz_out_native_size(const struct bz_stream_out *out) {
+    return 400000 + 800000 * (size_t)out->blocks;
 }
 
-VALUE bz_str_closed(VALUE obj) {
-    return Qfalse;
+static void bz_out_mark(void *ptr) {
+    struct bz_stream_out *out = ptr;
+
+    rb_gc_mark(out->io);
+    rb_gc_mark(out->pid);
 }
 
-void bz_io_data_finalize(void *ptr) {
-    struct bz_file *bzf;
-    struct bz_iv *bziv;
-    int pos;
-
-    bziv = bz_find_struct(0, ptr, &pos);
-    if (bziv) {
-        rb_ary_delete_at(bz_internal_ary, pos);
-        Data_Get_Struct(bziv->bz2, struct bz_file, bzf);
-        rb_protect((VALUE (*)(VALUE))bz_writer_internal_flush, (VALUE)bzf, 0);
-        RDATA(bziv->bz2)->dfree = free;
-        if (bziv->finalize) {
-            (*bziv->finalize)(ptr);
-        } else if (TYPE(bzf->io) == T_FILE) {
-#ifndef RUBY_19_COMPATIBILITY
-            OpenFile *file = (OpenFile *)ptr;
-            if (file->f) {
-                fclose(file->f);
-                file->f = 0;
-            }
-            if (file->f2) {
-                fclose(file->f2);
-                file->f2 = 0;
-            }
-#else
-            rb_io_t *file = (rb_io_t *)ptr;
-            if (file->fd) {
-                close(file->fd);
-
-                file->fd = 0;
-            }
-            if (file->stdio_file) {
-                fclose(file->stdio_file);
-                file->stdio_file = 0;
-            }
-#endif
-        }
+static void bz_out_end(struct bz_stream_out *out) {
+    if (out->active) {
+        out->active = 0;
+        BZ2_bzCompressEnd(&out->bzs);
+        rb_gc_adjust_memory_usage(-(ssize_t)bz_out_native_size(out));
     }
-
 }
 
-int bz_writer_internal_flush(struct bz_file *bzf) {
-    int closed = 1;
-
-    if (rb_respond_to(bzf->io, id_closed)) {
-        closed = RTEST(rb_funcall2(bzf->io, id_closed, 0, 0));
-    }
-    if (bzf->buf) {
-        if (!closed && bzf->state == BZ_OK) {
-            bzf->bzs.next_in = NULL;
-            bzf->bzs.avail_in = 0;
-            do {
-                bzf->bzs.next_out = bzf->buf;
-                bzf->bzs.avail_out = bzf->buflen;
-                bzf->state = BZ2_bzCompress(&(bzf->bzs), BZ_FINISH);
-                if (bzf->state != BZ_FINISH_OK && bzf->state != BZ_STREAM_END) {
-                    break;
-                }
-                if (bzf->bzs.avail_out < bzf->buflen) {
-                    rb_funcall(bzf->io, id_write, 1, rb_str_new(bzf->buf, bzf->buflen - bzf->bzs.avail_out));
-                }
-            } while (bzf->state != BZ_STREAM_END);
-        }
-        free(bzf->buf);
-        bzf->buf = 0;
-        BZ2_bzCompressEnd(&(bzf->bzs));
-        bzf->state = BZ_OK;
-        if (!closed && rb_respond_to(bzf->io, id_flush)) {
-            rb_funcall2(bzf->io, id_flush, 0, 0);
-        }
-    }
-    return closed;
+static void bz_out_free(void *ptr) {
+    bz_out_end(ptr);
+    xfree(ptr);
 }
 
-VALUE bz_writer_internal_close(struct bz_file *bzf) {
-    struct bz_iv *bziv;
-    int pos, closed;
-    VALUE res;
+static size_t bz_out_memsize(const void *ptr) {
+    const struct bz_stream_out *out = ptr;
 
-    closed = bz_writer_internal_flush(bzf);
-    bziv = bz_find_struct(bzf->io, 0, &pos);
-    if (bziv) {
-        if (TYPE(bzf->io) == T_FILE) {
-            RFILE(bzf->io)->fptr->finalize = bziv->finalize;
-        } else if (TYPE(bziv->io) == T_DATA) {
-            RDATA(bziv->io)->dfree = bziv->finalize;
-        }
-        RDATA(bziv->bz2)->dfree = free;
-        bziv->bz2 = 0;
-        rb_ary_delete_at(bz_internal_ary, pos);
+    return sizeof(*out) + (out->active ? bz_out_native_size(out) : 0);
+}
+
+static const rb_data_type_t bz_out_type = {
+    "Bzip2::Writer::StreamOut",
+    { bz_out_mark, bz_out_free, bz_out_memsize },
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+};
+
+static void bz_writer_mark(void *ptr) {
+    rb_gc_mark(((struct bz_writer *)ptr)->out);
+}
+
+static size_t bz_writer_memsize(const void *ptr) {
+    return sizeof(struct bz_writer);
+}
+
+static const rb_data_type_t bz_writer_type = {
+    "Bzip2::Writer",
+    { bz_writer_mark, RUBY_DEFAULT_FREE, bz_writer_memsize },
+    0, 0, RUBY_TYPED_FREE_IMMEDIATELY
+};
+
+static struct bz_stream_out *bz_get_out(VALUE obj) {
+    struct bz_writer *writer;
+    struct bz_stream_out *out;
+
+    TypedData_Get_Struct(obj, struct bz_writer, &bz_writer_type, writer);
+    TypedData_Get_Struct(writer->out, struct bz_stream_out, &bz_out_type, out);
+    return out;
+}
+
+static struct bz_stream_out *bz_get_open_out(VALUE obj) {
+    struct bz_stream_out *out = bz_get_out(obj);
+
+    if (NIL_P(out->io)) {
+        rb_raise(rb_eIOError, "closed IO");
     }
-    if (bzf->flags & BZ2_RB_CLOSE) {
-        bzf->flags &= ~BZ2_RB_CLOSE;
-        if (!closed && rb_respond_to(bzf->io, id_close)) {
-            rb_funcall2(bzf->io, id_close, 0, 0);
-        }
-        res = Qnil;
-    } else {
-        res = bzf->io;
+    return out;
+}
+
+static void bz_out_start(struct bz_stream_out *out) {
+    int err;
+
+    if (out->failed) {
+        bz_raise(BZ_IO_ERROR);
     }
-    bzf->io = Qnil;
+    if (out->active) {
+        return;
+    }
+    /* This can start a GC, so it comes first */
+    rb_gc_adjust_memory_usage((ssize_t)bz_out_native_size(out));
+    memset(&out->bzs, 0, sizeof(out->bzs));
+    out->bzs.bzalloc = bz_malloc;
+    out->bzs.bzfree = bz_free;
+    err = BZ2_bzCompressInit(&out->bzs, out->blocks, 0, out->work);
+    if (err != BZ_OK) {
+        rb_gc_adjust_memory_usage(-(ssize_t)bz_out_native_size(out));
+        bz_raise(err);
+    }
+    out->active = out->used = 1;
+}
+
+/*
+ * Compresses some input and passes on what comes out. If the IO raises, that
+ * part of the stream is lost, so nothing may be written after it.
+ */
+static int bz_out_compress(struct bz_stream_out *out, int action) {
+    size_t len;
+    int err;
+
+    out->failed = 1;
+    out->bzs.next_out = out->buf;
+    out->bzs.avail_out = sizeof(out->buf);
+    err = BZ2_bzCompress(&out->bzs, action);
+    if (err < 0) {
+        bz_raise(err);
+    }
+    len = sizeof(out->buf) - out->bzs.avail_out;
+    if (len) {
+        if (out->flags & BZ2_RB_INTERNAL) {
+            rb_str_cat(out->io, out->buf, (long)len);
+        } else {
+            rb_funcall(out->io, id_write, 1, rb_str_new(out->buf, (long)len));
+        }
+    }
+    out->failed = 0;
+    return err;
+}
+
+/* Ends the compressed stream, if there is one. More data starts another. */
+static VALUE bz_out_finish(VALUE arg) {
+    struct bz_stream_out *out = (struct bz_stream_out *)arg;
+
+    if (!out->active) {
+        return Qnil;
+    }
+    if (out->failed) {
+        bz_raise(BZ_IO_ERROR);
+    }
+    out->bzs.next_in = NULL;
+    out->bzs.avail_in = 0;
+    while (bz_out_compress(out, BZ_FINISH) != BZ_STREAM_END) {
+        rb_thread_check_ints();
+    }
+    bz_out_end(out);
+    if (!(out->flags & BZ2_RB_INTERNAL) && rb_respond_to(out->io, id_flush)) {
+        rb_funcall(out->io, id_flush, 0);
+    }
+    return Qnil;
+}
+
+static VALUE bz_out_close_finish(VALUE arg) {
+    struct bz_stream_out *out = (struct bz_stream_out *)arg;
+
+    /* The write that failed has already raised */
+    if (out->failed) {
+        return Qnil;
+    }
+    /* A file without any stream in it isn't a valid bz2 file */
+    if (!out->used && ((out->flags & BZ2_RB_INTERNAL) || !bz_io_closed(out->io))) {
+        bz_out_start(out);
+    }
+    return bz_out_finish(arg);
+}
+
+static VALUE bz_out_close_cleanup(VALUE arg) {
+    struct bz_stream_out *out = (struct bz_stream_out *)arg;
+    VALUE io = out->io;
+
+    bz_out_end(out);
+    out->io = Qnil;
+    if (out->flags & BZ2_RB_CLOSE) {
+        bz_io_close(io);
+    }
+    return Qnil;
+}
+
+static VALUE bz_out_close(VALUE arg) {
+    struct bz_stream_out *out = (struct bz_stream_out *)arg;
+    VALUE res = (out->flags & BZ2_RB_CLOSE) ? Qnil : out->io;
+
+    rb_ensure(bz_out_close_finish, arg, bz_out_close_cleanup, arg);
     return res;
+}
+
+/* The finalizer. +self+ is a StreamOut, the writer is gone already. */
+static VALUE bz_out_finalize(VALUE self, VALUE object_id) {
+    struct bz_stream_out *out;
+
+    TypedData_Get_Struct(self, struct bz_stream_out, &bz_out_type, out);
+    /* A forked child has a copy of the writer, but the stream isn't its to end */
+    if (NIL_P(out->io) || out->busy || out->pid != rb_funcall(rb_mProcess, id_pid, 0)) {
+        return Qnil;
+    }
+    if (out->active && !out->failed && bz_io_closed(out->io)) {
+        rb_warn("Bzip2::Writer wasn't closed before its IO, so the compressed data is incomplete");
+        return Qnil;
+    }
+    if (!out->active && !(out->flags & BZ2_RB_CLOSE)) {
+        return Qnil;
+    }
+    bz_exclusive(self, &out->busy, bz_out_close, (VALUE)out);
+    return Qnil;
 }
 
 /*
@@ -147,7 +220,7 @@ VALUE bz_writer_internal_close(struct bz_file *bzf) {
  * If the writer was constructed with an io object, that object is returned.
  * Otherwise, the actual compressed data is returned
  *
- *    writer = Bzip2::Writer.new File.open('path', 'w')
+ *    writer = Bzip2::Writer.new File.open('path', 'wb')
  *    writer << 'a'
  *    writer.close # => #<File:path>
  *
@@ -156,37 +229,28 @@ VALUE bz_writer_internal_close(struct bz_file *bzf) {
  *    writer.close # => "BZh91AY&SY...
  */
 VALUE bz_writer_close(VALUE obj) {
-    struct bz_file *bzf;
-    VALUE res;
+    struct bz_stream_out *out = bz_get_open_out(obj);
 
-    Get_BZ2(obj, bzf);
-    res = bz_writer_internal_close(bzf);
-#ifndef RUBINIUS
-    if (!NIL_P(res) && (bzf->flags & BZ2_RB_INTERNAL)) {
-        RBASIC(res)->klass = rb_cString;
-    }
-#endif
-    return res;
+    return bz_exclusive(obj, &out->busy, bz_out_close, (VALUE)out);
+}
+
+static VALUE bz_writer_close_if_open(VALUE obj) {
+    return NIL_P(bz_get_out(obj)->io) ? Qnil : bz_writer_close(obj);
 }
 
 /*
- * Calls Bzip2::Writer#close and then does some more stuff...
+ * Closes this writer like Bzip2::Writer#close, and the underlying io as well
+ *
+ * @return [nil]
+ * @raise [IOError] if the stream has already been closed
  */
-VALUE bz_writer_close_bang(VALUE obj) {
-    struct bz_file *bzf;
-    int closed;
+static VALUE bz_writer_close_bang(VALUE obj) {
+    struct bz_stream_out *out = bz_get_open_out(obj);
 
-    Get_BZ2(obj, bzf);
-    closed = bzf->flags & (BZ2_RB_INTERNAL|BZ2_RB_CLOSE);
-    bz_writer_close(obj);
-    if (!closed && rb_respond_to(bzf->io, id_close)) {
-        if (rb_respond_to(bzf->io, id_closed)) {
-            closed = RTEST(rb_funcall2(bzf->io, id_closed, 0, 0));
-        }
-        if (!closed) {
-            rb_funcall2(bzf->io, id_close, 0, 0);
-        }
+    if (!(out->flags & BZ2_RB_INTERNAL)) {
+        out->flags |= BZ2_RB_CLOSE;
     }
+    bz_writer_close(obj);
     return Qnil;
 }
 
@@ -195,51 +259,49 @@ VALUE bz_writer_close_bang(VALUE obj) {
  *
  * @return [Boolean] +true+ if the writer is closed or +false+ otherwise
  */
-VALUE bz_writer_closed(VALUE obj) {
-  struct bz_file *bzf;
-
-  Data_Get_Struct(obj, struct bz_file, bzf);
-  return RTEST(bzf->io)?Qfalse:Qtrue;
-}
-
-void bz_writer_free(struct bz_file *bzf) {
-    bz_writer_internal_close(bzf);
-    free(bzf);
+static VALUE bz_writer_closed(VALUE obj) {
+    return NIL_P(bz_get_out(obj)->io) ? Qtrue : Qfalse;
 }
 
 /*
- * Internally allocates information about a new writer
- * @private
+ * Returns the underlying io which the writer was created with. Without one,
+ * returns the String which the compressed data is collected in.
+ *
+ * @return [File, String] similar to whatever the stream was constructed with
+ * @raise [IOError] if the stream has been closed
  */
-VALUE bz_writer_s_alloc(VALUE obj) {
-    struct bz_file *bzf;
-    VALUE res;
-    res = Data_Make_Struct(obj, struct bz_file, bz_file_mark, bz_writer_free, bzf);
-    bzf->bzs.bzalloc = bz_malloc;
-    bzf->bzs.bzfree = bz_free;
-    bzf->blocks = DEFAULT_BLOCKS;
-    bzf->state = BZ_OK;
-    return res;
+static VALUE bz_writer_to_io(VALUE obj) {
+    return bz_get_open_out(obj)->io;
+}
+
+static VALUE bz_writer_s_alloc(VALUE klass) {
+    struct bz_writer *writer;
+    struct bz_stream_out *out;
+    VALUE obj = TypedData_Make_Struct(klass, struct bz_writer, &bz_writer_type, writer);
+
+    writer->out = TypedData_Make_Struct(bz_cStreamOut, struct bz_stream_out, &bz_out_type, out);
+    out->io = out->pid = Qnil;
+    return obj;
 }
 
 /*
- * Flushes all of the data in this stream to the underlying IO.
+ * Ends the compressed stream and writes all of it to the underlying IO. Data
+ * written after this starts another stream, which Bzip2::Reader and the +bzip2+
+ * command read as a continuation of the first.
  *
  * If this writer was constructed with no underlying io object, the compressed
- * data is returned as a string.
+ * data is returned as a string, and the writer is closed.
  *
  * @return [String, nil]
  * @raise [IOError] if the stream has been closed
  */
-VALUE bz_writer_flush(VALUE obj) {
-    struct bz_file *bzf;
+static VALUE bz_writer_flush(VALUE obj) {
+    struct bz_stream_out *out = bz_get_open_out(obj);
 
-    Get_BZ2(obj, bzf);
-    if (bzf->flags & BZ2_RB_INTERNAL) {
+    if (out->flags & BZ2_RB_INTERNAL) {
         return bz_writer_close(obj);
     }
-    bz_writer_internal_flush(bzf);
-    return Qnil;
+    return bz_exclusive(obj, &out->busy, bz_out_finish, (VALUE)out);
 }
 
 /*
@@ -264,45 +326,32 @@ VALUE bz_writer_flush(VALUE obj) {
  *
  * @return [Bzip2::Writer, nil]
  */
-VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE obj) {
-    VALUE res;
-    struct bz_file *bzf;
+static VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE klass) {
+    VALUE res, file, *args;
 
     if (argc < 1) {
         rb_raise(rb_eArgError, "invalid number of arguments");
     }
-    if (argc == 1) {
-        argv[0] = rb_funcall(rb_mKernel, id_open, 2, argv[0],
-            rb_str_new2("wb"));
-    } else {
-        argv[1] = rb_funcall2(rb_mKernel, id_open, 2, argv);
-        argv += 1;
-        argc -= 1;
+    file = rb_funcall(rb_cFile, id_open, 2, argv[0], argc > 1 ? argv[1] : rb_str_new_cstr("wb"));
+    rb_io_binmode(file);
+
+    /* The io takes the place of the name and the mode */
+    args = ALLOCA_N(VALUE, argc);
+    args[0] = file;
+    if (argc > 2) {
+        MEMCPY(args + 1, argv + 2, VALUE, argc - 2);
     }
-    res = rb_funcall2(obj, id_new, argc, argv);
-    Data_Get_Struct(res, struct bz_file, bzf);
-    bzf->flags |= BZ2_RB_CLOSE;
+    res = rb_funcallv(klass, id_new, argc > 2 ? argc - 1 : 1, args);
+    bz_get_open_out(res)->flags |= BZ2_RB_CLOSE;
     if (rb_block_given_p()) {
-        return rb_ensure(rb_yield, res, bz_writer_close, res);
+        return rb_ensure(rb_yield, res, bz_writer_close_if_open, res);
     }
     return res;
 }
 
-VALUE bz_str_write(VALUE obj, VALUE str) {
-    if (TYPE(str) != T_STRING) {
-        rb_raise(rb_eArgError, "expected a String");
-    }
-    if (RSTRING_LEN(str)) {
-        rb_str_cat(obj, RSTRING_PTR(str), RSTRING_LEN(str));
-    }
-    return str;
-}
-
 /*
  * call-seq:
- *    initialize(io = nil)
- *
- * @param [File] io the file which to write compressed data to
+ *    initialize(io = nil, blocks = 9, work = 0)
  *
  * Creates a new Bzip2::Writer for compressing a stream of data. An optional
  * io object (something responding to +write+) can be supplied which data
@@ -311,7 +360,7 @@ VALUE bz_str_write(VALUE obj, VALUE str) {
  * If nothing is given, the Bzip2::Writer#flush method can be called to retrieve
  * the compressed stream so far.
  *
- *    writer = Bzip2::Writer.new File.open('files.bz2')
+ *    writer = Bzip2::Writer.new File.open('files.bz2', 'wb')
  *    writer << 'a'
  *    writer << 'b'
  *    writer.close
@@ -319,123 +368,111 @@ VALUE bz_str_write(VALUE obj, VALUE str) {
  *    writer = Bzip2::Writer.new
  *    writer << 'abcde'
  *    writer.flush # => 'abcde' compressed
+ *
+ * Always close the writer, and do it before closing the io. A writer which is
+ * never closed ends its stream when it's garbage collected or when Ruby exits,
+ * unless the io is closed by then.
+ *
+ * @param [File, #write] io the file which to write compressed data to
+ * @param [Integer] blocks the block size, from 1 (100 kB) to 9 (900 kB)
+ * @param [Integer] work how hard to try on repetitive data, from 0 to 250
  */
-VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
-    struct bz_file *bzf;
-    int blocks = DEFAULT_BLOCKS;
-    int work = 0;
-    VALUE a, b, c;
+static VALUE bz_writer_init(int argc, VALUE *argv, VALUE obj) {
+    struct bz_stream_out *out = bz_get_out(obj);
+    struct bz_writer *writer;
+    VALUE io, blocks, work;
+    int blocks_i, work_i;
 
-    switch(rb_scan_args(argc, argv, "03", &a, &b, &c)) {
-        case 3:
-        work = NUM2INT(c);
-    /* ... */
-        case 2:
-        blocks = NUM2INT(b);
-    }
-    Data_Get_Struct(obj, struct bz_file, bzf);
-    if (NIL_P(a)) {
-        a = rb_str_new(0, 0);
-        rb_define_method(rb_singleton_class(a), "write", bz_str_write, 1);
-        rb_define_method(rb_singleton_class(a), "closed?", bz_str_closed, 0);
-        bzf->flags |= BZ2_RB_INTERNAL;
-    } else {
-        VALUE iv;
-        struct bz_iv *bziv;
-#ifndef RUBY_19_COMPATIBILITY
-        OpenFile *fptr;
-#else
-        rb_io_t *fptr;
-#endif
-
-        rb_io_taint_check(a);
-        if (!rb_respond_to(a, id_write)) {
+    rb_scan_args(argc, argv, "03", &io, &blocks, &work);
+    blocks_i = NIL_P(blocks) ? DEFAULT_BLOCKS : NUM2INT(blocks);
+    work_i = NIL_P(work) ? 0 : NUM2INT(work);
+    if (!NIL_P(io)) {
+        if (!rb_respond_to(io, id_write)) {
             rb_raise(rb_eArgError, "first argument must respond to #write");
         }
-        if (TYPE(a) == T_FILE) {
-            GetOpenFile(a, fptr);
+        if (RB_TYPE_P(io, T_FILE)) {
+            rb_io_t *fptr;
+
+            GetOpenFile(io, fptr);
             rb_io_check_writable(fptr);
-        } else if (rb_respond_to(a, id_closed)) {
-            iv = rb_funcall2(a, id_closed, 0, 0);
-            if (RTEST(iv)) {
-                rb_raise(rb_eArgError, "closed object");
-            }
-        }
-        bziv = bz_find_struct(a, 0, 0);
-        if (bziv) {
-            if (RTEST(bziv->bz2)) {
-                rb_raise(rb_eArgError, "invalid data type");
-            }
-            bziv->bz2 = obj;
-        } else {
-            iv = Data_Make_Struct(rb_cData, struct bz_iv, 0, free, bziv);
-            bziv->io = a;
-            bziv->bz2 = obj;
-            rb_ary_push(bz_internal_ary, iv);
-        }
-        switch (TYPE(a)) {
-            case T_FILE:
-                bziv->finalize = RFILE(a)->fptr->finalize;
-                RFILE(a)->fptr->finalize = (void (*)(struct rb_io_t *, int))bz_io_data_finalize;
-                break;
-            case T_DATA:
-                bziv->finalize = RDATA(a)->dfree;
-                RDATA(a)->dfree = bz_io_data_finalize;
-                break;
+        } else if (bz_io_closed(io)) {
+            rb_raise(rb_eArgError, "closed object");
         }
     }
-    bzf->io = a;
-    bzf->blocks = blocks;
-    bzf->work = work;
+    if (!NIL_P(out->io) || out->busy) {
+        rb_raise(rb_eIOError, "already initialized");
+    }
+    out->blocks = blocks_i;
+    out->work = work_i;
+    out->failed = out->used = 0;
+    if (NIL_P(io)) {
+        out->flags = BZ2_RB_INTERNAL;
+        out->io = rb_str_new(0, 0);
+    } else {
+        out->flags = 0;
+        out->pid = rb_funcall(rb_mProcess, id_pid, 0);
+        TypedData_Get_Struct(obj, struct bz_writer, &bz_writer_type, writer);
+        rb_define_finalizer(obj, writer->out);
+        out->io = io;
+    }
     return obj;
+}
+
+struct bz_write_args {
+    struct bz_stream_out *out;
+    VALUE str;
+};
+
+static VALUE bz_writer_write_body(VALUE arg) {
+    struct bz_write_args *args = (struct bz_write_args *)arg;
+    struct bz_stream_out *out = args->out;
+    size_t len = (size_t)RSTRING_LEN(args->str), off = 0;
+
+    bz_out_start(out);
+    while (off < len) {
+        unsigned int chunk = len - off > INT_MAX ? INT_MAX : (unsigned int)(len - off);
+
+        rb_thread_check_ints();
+        out->bzs.next_in = RSTRING_PTR(args->str) + off;
+        out->bzs.avail_in = chunk;
+        bz_out_compress(out, BZ_RUN);
+        off += chunk - out->bzs.avail_in;
+    }
+    return Qnil;
+}
+
+VALUE bz_writer_write_str(VALUE obj, VALUE str) {
+    struct bz_write_args args;
+
+    args.out = bz_get_open_out(obj);
+    /* The IO, or another thread, could change the original during the write */
+    args.str = str = rb_str_new_frozen(str);
+    bz_exclusive(obj, &args.out->busy, bz_writer_write_body, (VALUE)&args);
+    RB_GC_GUARD(str);
+    return Qnil;
 }
 
 /*
  * call-seq:
- *    write(data)
+ *    write(data, ...)
  * Actually writes some data into this stream.
  *
  * @param [String] data the data to write
  * @return [Integer] the length of the data which was written (uncompressed)
  * @raise [IOError] if the stream has been closed
  */
-VALUE bz_writer_write(VALUE obj, VALUE a) {
-    struct bz_file *bzf;
-    int n;
+static VALUE bz_writer_write(int argc, VALUE *argv, VALUE obj) {
+    size_t total = 0;
+    int i;
 
-    a = rb_obj_as_string(a);
-    Get_BZ2(obj, bzf);
-    if (!bzf->buf) {
-        if (bzf->state != BZ_OK) {
-            bz_raise(bzf->state);
-        }
-        bzf->state = BZ2_bzCompressInit(&(bzf->bzs), bzf->blocks,
-            0, bzf->work);
-        if (bzf->state != BZ_OK) {
-            bz_writer_internal_flush(bzf);
-            bz_raise(bzf->state);
-        }
-        bzf->buf = ALLOC_N(char, BZ_RB_BLOCKSIZE + 1);
-        bzf->buflen = BZ_RB_BLOCKSIZE;
-        bzf->buf[0] = bzf->buf[bzf->buflen] = '\0';
+    bz_get_open_out(obj);
+    for (i = 0; i < argc; i++) {
+        VALUE str = rb_obj_as_string(argv[i]);
+
+        total += (size_t)RSTRING_LEN(str);
+        bz_writer_write_str(obj, str);
     }
-    bzf->bzs.next_in  = RSTRING_PTR(a);
-    bzf->bzs.avail_in = (int) RSTRING_LEN(a);
-    while (bzf->bzs.avail_in) {
-        bzf->bzs.next_out = bzf->buf;
-        bzf->bzs.avail_out = bzf->buflen;
-        bzf->state = BZ2_bzCompress(&(bzf->bzs), BZ_RUN);
-        if (bzf->state == BZ_SEQUENCE_ERROR || bzf->state == BZ_PARAM_ERROR) {
-            bz_writer_internal_flush(bzf);
-            bz_raise(bzf->state);
-        }
-        bzf->state = BZ_OK;
-        if (bzf->bzs.avail_out < bzf->buflen) {
-            n = bzf->buflen - bzf->bzs.avail_out;
-            rb_funcall(bzf->io, id_write, 1, rb_str_new(bzf->buf, n));
-        }
-    }
-    return INT2NUM(RSTRING_LEN(a));
+    return SIZET2NUM(total);
 }
 
 /*
@@ -447,7 +484,35 @@ VALUE bz_writer_write(VALUE obj, VALUE a) {
  * @return [Integer] always 1
  * @raise [IOError] if the stream has been closed
  */
-VALUE bz_writer_putc(VALUE obj, VALUE a) {
+static VALUE bz_writer_putc(VALUE obj, VALUE a) {
     char c = NUM2CHR(a);
-    return bz_writer_write(obj, rb_str_new(&c, 1));
+
+    bz_writer_write_str(obj, rb_str_new(&c, 1));
+    return INT2FIX(1);
+}
+
+void Init_bzip2_writer(VALUE bz_mBzip2) {
+    bz_cWriter = rb_define_class_under(bz_mBzip2, "Writer", rb_cObject);
+    rb_define_alloc_func(bz_cWriter, bz_writer_s_alloc);
+    rb_define_singleton_method(bz_cWriter, "open",  bz_writer_s_open,    -1);
+    rb_define_method(bz_cWriter, "initialize",      bz_writer_init,      -1);
+    rb_define_method(bz_cWriter, "write",           bz_writer_write,     -1);
+    rb_define_method(bz_cWriter, "putc",            bz_writer_putc,       1);
+    rb_define_method(bz_cWriter, "puts",            rb_io_puts,          -1);
+    rb_define_method(bz_cWriter, "print",           rb_io_print,         -1);
+    rb_define_method(bz_cWriter, "printf",          rb_io_printf,        -1);
+    rb_define_method(bz_cWriter, "<<",              rb_io_addstr,         1);
+    rb_define_method(bz_cWriter, "flush",           bz_writer_flush,      0);
+    rb_define_method(bz_cWriter, "close",           bz_writer_close,      0);
+    rb_define_method(bz_cWriter, "close!",          bz_writer_close_bang, 0);
+    rb_define_method(bz_cWriter, "closed?",         bz_writer_closed,     0);
+    rb_define_method(bz_cWriter, "to_io",           bz_writer_to_io,      0);
+    rb_define_alias(bz_cWriter, "finish", "flush");
+    rb_define_alias(bz_cWriter, "closed", "closed?");
+
+    bz_cStreamOut = rb_define_class_under(bz_cWriter, "StreamOut", rb_cObject);
+    rb_undef_alloc_func(bz_cStreamOut);
+    rb_undef_method(CLASS_OF(bz_cStreamOut), "new");
+    rb_define_method(bz_cStreamOut, "call", bz_out_finalize, 1);
+    rb_funcall(bz_cWriter, rb_intern("private_constant"), 1, ID2SYM(rb_intern("StreamOut")));
 }
