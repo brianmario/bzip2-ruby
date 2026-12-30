@@ -149,6 +149,44 @@ class WriterTest < Bzip2Test
     end
   end
 
+  def test_named_options
+    data = noise(300_000) * 2
+    [1, 9].each do |level|
+      compressed = Bzip2.compress(data, level: level, work: 10)
+      assert_equal "BZh#{level}", compressed[0, 4]
+      assert_equal data, bzip2(compressed, '-d')
+
+      writer = Bzip2::Writer.new(level: level)
+      writer << data
+      assert_equal "BZh#{level}", writer.close[0, 4]
+
+      [[], ["w"]].each do |mode|
+        Bzip2::Writer.open(file, *mode, level: level) { |w| w << data }
+        assert_equal "BZh#{level}", File.binread(file, 4)
+        assert_equal data, Bzip2::Reader.open(file, &:read)
+      end
+    end
+    assert_equal data, Bzip2.uncompress(Bzip2.bzip2(data, level: 1))
+    assert_raises(Bzip2::Error) { Bzip2.compress("a", level: 10) }
+    assert_raises(ArgumentError) { Bzip2.compress("a", levle: 1) }
+    assert_raises(ArgumentError) { Bzip2.compress("a", 1) }
+  end
+
+  def test_closing_twice_does_nothing
+    io = StringIO.new("".b)
+    writer = Bzip2::Writer.new(io)
+    writer << "data"
+    assert_same io, writer.close
+    assert_nil writer.close
+    assert_nil writer.close!
+    refute_predicate io, :closed?
+    assert_equal "data", Bzip2.uncompress(io.string)
+
+    writer = Bzip2::Writer.new
+    writer.flush
+    assert_nil writer.close
+  end
+
   def test_raises_for_sizes_out_of_range
     assert_raises(Bzip2::Error) { Bzip2::Writer.new(nil, 10).write("a") }
     assert_raises(Bzip2::Error) { Bzip2::Writer.new(nil, 0).write("a") }
@@ -270,7 +308,7 @@ class WriterTest < Bzip2Test
   def test_raises_when_used_afterwards
     writer = Bzip2::Writer.new
     writer.close
-    [[:write, "a"], [:puts], [:flush], [:close], [:to_io], [:putc, 1]].each do |call|
+    [[:write, "a"], [:puts], [:flush], [:to_io], [:putc, 1]].each do |call|
       assert_match(/\Aclosed IO\z/, assert_raises(IOError) { writer.send(*call) }.message)
     end
   end

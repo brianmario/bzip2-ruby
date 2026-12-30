@@ -8,4 +8,6 @@ unless have_header('bzlib.h') && have_library('bz2', 'BZ2_bzDecompressInit', 'bz
         "or say where they are with --with-bz2-dir"
 end
 
+have_func('rb_funcallv_kw', 'ruby.h')
+
 create_makefile('bzip2/bzip2')

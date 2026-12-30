@@ -1,7 +1,14 @@
 #include "reader.h"
 
-/* How much to ask the underlying IO for at a time */
+/*
+ * How much to ask the underlying IO for at a time. Reading waits until all of it
+ * is there, so it's only a lot for files, which don't keep anyone waiting.
+ */
 #define BZ_RB_READSIZE 1024
+#define BZ_RB_FILE_READSIZE (256 * 1024)
+
+/* How much to decompress at a time, once it turns out that there's a lot */
+#define BZ_RB_MAX_FILL (1024 * 1024)
 
 enum bz_reader_state {
     BZ_FRESH,   /* nothing read yet */
@@ -12,15 +19,16 @@ enum bz_reader_state {
 };
 
 struct bz_reader {
+    struct bz_shared shared;
     bz_stream bzs;
-    VALUE io;
     VALUE in;          /* compressed input, a String that nothing else changes */
     size_t in_off;     /* how much of it is used */
     char *buf;         /* decompressed data, unread from +pos+ up to +len+ */
     size_t pos, len, cap;
+    size_t fill;       /* how much room to make for the next step */
     LONG_LONG total;   /* bytes decompressed so far */
     enum bz_reader_state state;
-    int error, small, flags, busy;
+    int error, small, flags, read_size;
     long lineno;
 };
 
@@ -31,7 +39,8 @@ static size_t bz_reader_native_size(const struct bz_reader *r) {
 static void bz_reader_mark(void *ptr) {
     struct bz_reader *r = ptr;
 
-    rb_gc_mark(r->io);
+    rb_gc_mark(r->shared.io);
+    rb_gc_mark(r->shared.mutex);
     rb_gc_mark(r->in);
 }
 
@@ -48,6 +57,7 @@ static void bz_reader_release(struct bz_reader *r) {
     xfree(r->buf);
     r->buf = NULL;
     r->pos = r->len = r->cap = 0;
+    r->fill = BZ_RB_BLOCKSIZE;
 }
 
 static void bz_reader_free(void *ptr) {
@@ -74,16 +84,10 @@ static struct bz_reader *bz_get_any_reader(VALUE obj) {
     return r;
 }
 
-/* Every method starts with this, so none sees a stream that's in use */
 static struct bz_reader *bz_get_reader(VALUE obj) {
     struct bz_reader *r = bz_get_any_reader(obj);
 
-    if (!RTEST(r->io)) {
-        rb_raise(rb_eIOError, "closed IO");
-    }
-    if (r->busy) {
-        rb_raise(rb_eIOError, "stream is already in use, by another thread or by its own IO");
-    }
+    bz_check_open(&r->shared);
     return r;
 }
 
@@ -98,7 +102,7 @@ static int bz_read_input(struct bz_reader *r) {
     if (r->flags & BZ2_RB_INTERNAL) {
         return 0;
     }
-    str = rb_funcall(r->io, id_read, 1, INT2FIX(BZ_RB_READSIZE));
+    str = rb_funcall(r->shared.io, id_read, 1, INT2FIX(r->read_size));
     if (!RB_TYPE_P(str, T_STRING) || RSTRING_LEN(str) == 0) {
         return 0;
     }
@@ -162,6 +166,10 @@ static void bz_reader_settle(struct bz_reader *r) {
     }
 }
 
+static int bz_decompress_step(bz_stream *bzs, int action) {
+    return BZ2_bzDecompress(bzs);
+}
+
 /*
  * Decompresses some more data and adds it to what hasn't been read yet. Returns
  * 0 at the end of the data, and raises if the input is invalid or cut off.
@@ -175,11 +183,11 @@ static int bz_fill(struct bz_reader *r) {
         r->len -= r->pos;
         r->pos = 0;
     }
-    if (r->cap - r->len < BZ_RB_BLOCKSIZE) {
-        size_t cap = r->cap ? r->cap * 2 : BZ_RB_BLOCKSIZE;
+    if (r->cap - r->len < r->fill) {
+        size_t cap = r->cap * 2;
 
-        if (cap - r->len < BZ_RB_BLOCKSIZE) {
-            cap = r->len + BZ_RB_BLOCKSIZE;
+        if (cap < r->len + r->fill) {
+            cap = r->len + r->fill;
         }
         REALLOC_N(r->buf, char, cap);
         r->cap = cap;
@@ -212,7 +220,7 @@ static int bz_fill(struct bz_reader *r) {
         r->bzs.avail_in = in_chunk;
         r->bzs.next_out = r->buf + r->len;
         r->bzs.avail_out = out_chunk;
-        err = BZ2_bzDecompress(&r->bzs);
+        err = bz_run(bz_decompress_step, &r->bzs, 0, in_chunk >= 4096 || out_chunk >= 131072);
         r->in_off += in_chunk - r->bzs.avail_in;
         out = out_chunk - r->bzs.avail_out;
         r->len += out;
@@ -222,6 +230,9 @@ static int bz_fill(struct bz_reader *r) {
         } else if (err != BZ_OK) {
             r->error = err;
             bz_reader_end(r, BZ_FAILED);
+        }
+        if (out == room && r->fill < BZ_RB_MAX_FILL) {
+            r->fill *= 4;
         }
         if (out) {
             return 1;
@@ -264,6 +275,7 @@ struct bz_read_args {
     const char *sep;
     size_t sep_len;
     int paragraph;
+    int buffered;      /* return Qundef instead of decompressing more */
     int found;         /* set if the line ends with the separator */
 };
 
@@ -297,8 +309,12 @@ static VALUE bz_read_bytes(VALUE obj, long n) {
     struct bz_read_args args = { 0 };
 
     args.r = bz_get_reader(obj);
+    if (!args.r->shared.busy && n >= 0 && (size_t)n <= args.r->len - args.r->pos) {
+        /* No other thread runs during this, so small reads needn't lock */
+        return bz_take(args.r, (size_t)n);
+    }
     args.n = n;
-    return bz_exclusive(obj, &args.r->busy, bz_read_body, (VALUE)&args);
+    return bz_exclusive(obj, &args.r->shared, bz_read_body, (VALUE)&args);
 }
 
 static void bz_skip_newlines(struct bz_reader *r) {
@@ -352,6 +368,9 @@ static VALUE bz_gets_body(VALUE arg) {
             r->lineno++;
             return bz_take(r, limit);
         }
+        if (args->buffered) {
+            return Qundef;
+        }
         if (!bz_fill(r)) {
             break;
         }
@@ -373,17 +392,11 @@ struct bz_line_args {
 static struct bz_line_args bz_parse_line_args(int argc, VALUE *argv) {
     struct bz_line_args line = { rb_rs, -1, 0 };
 
-    if (argc && RB_TYPE_P(argv[argc - 1], T_HASH)) {
-        static ID chomp;
-        VALUE value;
+    const ID names[1] = { rb_intern("chomp") };
+    VALUE chomp;
 
-        if (!chomp) {
-            chomp = rb_intern("chomp");
-        }
-        /* This removes the keys it finds, and an enumerator uses the Hash again */
-        rb_get_kwargs(rb_obj_dup(argv[--argc]), &chomp, 0, 1, &value);
-        line.chomp = value != Qundef && RTEST(value);
-    }
+    bz_get_options(&argc, argv, 1, names, &chomp);
+    line.chomp = RTEST(chomp);
     rb_check_arity(argc, 0, 2);
     if (argc == 2 || (argc == 1 && (NIL_P(argv[0]) || RB_TYPE_P(argv[0], T_STRING)))) {
         line.sep = argv[0];
@@ -435,7 +448,13 @@ static VALUE bz_read_line(VALUE obj, const struct bz_line_args *line) {
         args.sep_len = 2;
         args.paragraph = 1;
     }
-    res = bz_exclusive(obj, &args.r->busy, bz_gets_body, (VALUE)&args);
+    /* No other thread runs while this only looks at the buffer, so it needn't lock */
+    args.buffered = !args.r->shared.busy && !args.paragraph;
+    res = args.buffered ? bz_gets_body((VALUE)&args) : Qundef;
+    if (res == Qundef) {
+        args.buffered = 0;
+        res = bz_exclusive(obj, &args.r->shared, bz_gets_body, (VALUE)&args);
+    }
     if (line->chomp && args.found) {
         /* This also removes the \r of \r\n, as IO does */
         res = rb_funcall(res, rb_intern("chomp"), 1, sep);
@@ -452,9 +471,22 @@ static VALUE bz_reader_s_alloc(VALUE klass) {
     struct bz_reader *r;
     VALUE obj = TypedData_Make_Struct(klass, struct bz_reader, &bz_reader_type, r);
 
-    r->io = Qnil;
+    r->shared.io = Qnil;
     r->in = Qnil;
+    r->shared.mutex = Qnil;
+    r->shared.mutex = rb_mutex_new();
     return obj;
+}
+
+static VALUE bz_close_body(VALUE arg) {
+    struct bz_reader *r = (struct bz_reader *)arg;
+    VALUE io = r->shared.io;
+
+    r->shared.io = Qnil;
+    r->in = Qnil;
+    r->in_off = 0;
+    bz_reader_release(r);
+    return io;
 }
 
 /*
@@ -465,37 +497,31 @@ static VALUE bz_reader_s_alloc(VALUE klass) {
  *
  *    reader.closed? # => true
  *
- * @return [File] the io with which the reader was created.
- * @raise [IOError] if the stream has already been closed
+ * @return [File, nil] the io with which the reader was created, or +nil+ if
+ *    the reader opened it, or is closed already
  */
 static VALUE bz_reader_close(VALUE obj) {
-    struct bz_reader *r = bz_get_reader(obj);
-    VALUE io = r->io;
+    struct bz_reader *r = bz_get_any_reader(obj);
+    VALUE io = bz_exclusive_close(obj, &r->shared, bz_close_body, (VALUE)r);
 
-    r->io = Qnil;
-    r->in = Qnil;
-    r->in_off = 0;
-    bz_reader_release(r);
+    if (NIL_P(io)) {
+        return Qnil;
+    }
     if (r->flags & BZ2_RB_CLOSE) {
         return bz_io_close(io);
     }
     return (r->flags & BZ2_RB_INTERNAL) ? Qnil : io;
 }
 
-static VALUE bz_reader_close_if_open(VALUE obj) {
-    return NIL_P(bz_get_any_reader(obj)->io) ? Qnil : bz_reader_close(obj);
-}
-
 /*
  * Closes this reader like Bzip2::Reader#close, and the underlying io as well
  *
  * @return [nil]
- * @raise [IOError] if the stream has already been closed
  */
 static VALUE bz_reader_close_bang(VALUE obj) {
-    struct bz_reader *r = bz_get_reader(obj);
+    struct bz_reader *r = bz_get_any_reader(obj);
 
-    if (!(r->flags & BZ2_RB_INTERNAL)) {
+    if (!NIL_P(r->shared.io) && !(r->flags & BZ2_RB_INTERNAL)) {
         r->flags |= BZ2_RB_CLOSE;
     }
     bz_reader_close(obj);
@@ -508,7 +534,7 @@ static VALUE bz_reader_close_bang(VALUE obj) {
  * @return [Boolean] +true+ if it is or +false+ otherwise.
  */
 static VALUE bz_reader_closed(VALUE obj) {
-    return NIL_P(bz_get_any_reader(obj)->io) ? Qtrue : Qfalse;
+    return NIL_P(bz_get_any_reader(obj)->shared.io) ? Qtrue : Qfalse;
 }
 
 /*
@@ -518,7 +544,7 @@ static VALUE bz_reader_closed(VALUE obj) {
  * @raise [IOError] if the stream has been closed
  */
 static VALUE bz_reader_to_io(VALUE obj) {
-    return bz_get_reader(obj)->io;
+    return bz_get_reader(obj)->shared.io;
 }
 
 /* Opens a file, and creates a reader that will close it */
@@ -531,7 +557,7 @@ static VALUE bz_reader_open_file(int argc, VALUE *argv, VALUE klass) {
     args = ALLOCA_N(VALUE, argc);
     MEMCPY(args, argv, VALUE, argc);
     args[0] = rb_funcall(rb_cFile, id_open, 2, argv[0], rb_str_new_cstr("rb"));
-    res = rb_funcallv(klass, id_new, argc, args);
+    res = bz_new_with_file(klass, argc, args);
     bz_get_reader(res)->flags |= BZ2_RB_CLOSE;
     return res;
 }
@@ -561,14 +587,14 @@ static VALUE bz_reader_s_open(int argc, VALUE *argv, VALUE klass) {
     VALUE res = bz_reader_open_file(argc, argv, klass);
 
     if (rb_block_given_p()) {
-        return rb_ensure(rb_yield, res, bz_reader_close_if_open, res);
+        return rb_ensure(rb_yield, res, bz_reader_close, res);
     }
     return res;
 }
 
 /*
  * call-seq:
- *    initialize(io, small = false)
+ *    initialize(io, small: false)
  *
  * Creates a new stream for reading a bzip file or string
  *
@@ -576,20 +602,29 @@ static VALUE bz_reader_s_open(int argc, VALUE *argv, VALUE klass) {
  *    a file or something responding to #read, then data will be read via #read,
  *    otherwise if the input is a string it will be taken as the literal data
  *    to decompress
- * @param [Boolean] small whether to use less memory, at half the speed
+ * @param [Boolean] small whether to use less memory, at half the speed. This can
+ *    be a positional argument as well
  */
 static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
     struct bz_reader *r = bz_get_any_reader(obj);
-    VALUE io, small, in = rb_str_new(0, 0);
-    int flags = 0;
+    VALUE io, small, small_option, in = rb_str_new(0, 0);
+    const ID names[1] = { rb_intern("small") };
+    int flags = 0, read_size = BZ_RB_READSIZE;
 
+    bz_get_options(&argc, argv, 1, names, &small_option);
     rb_scan_args(argc, argv, "11", &io, &small);
+    if (!NIL_P(small_option)) {
+        small = small_option;
+    }
     if (rb_respond_to(io, id_read)) {
         if (RB_TYPE_P(io, T_FILE)) {
             rb_io_t *fptr;
 
             GetOpenFile(io, fptr);
             rb_io_check_readable(fptr);
+            if (RTEST(rb_funcall(rb_cFile, rb_intern("file?"), 1, io))) {
+                read_size = BZ_RB_FILE_READSIZE;
+            }
         } else if (bz_io_closed(io)) {
             rb_raise(rb_eArgError, "closed object");
         }
@@ -605,15 +640,17 @@ static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
         flags = BZ2_RB_INTERNAL;
     }
     in = rb_str_new_frozen(in);
-    if (!NIL_P(r->io) || r->busy) {
+    if (!NIL_P(r->shared.io) || r->shared.busy) {
         rb_raise(rb_eIOError, "already initialized");
     }
-    r->io = io;
+    r->shared.io = io;
     r->in = in;
     r->in_off = 0;
     /* People pass a mode here, such as "rb", as if this were File.open */
     r->small = RTEST(small) && !RB_TYPE_P(small, T_STRING);
     r->flags = flags;
+    r->read_size = read_size;
+    r->fill = BZ_RB_BLOCKSIZE;
     r->lineno = 0;
     r->total = 0;
     return obj;
@@ -655,6 +692,33 @@ VALUE bz_reader_read(int argc, VALUE *argv, VALUE obj) {
     return NIL_P(res) ? Qnil : argv[1];
 }
 
+struct bz_str_args {
+    struct bz_reader *r;
+    VALUE str;
+};
+
+static VALUE bz_put_back_body(VALUE arg) {
+    struct bz_str_args *args = (struct bz_str_args *)arg;
+
+    if (args->r->state == BZ_FRESH) {
+        bz_raise(BZ_SEQUENCE_ERROR);
+    }
+    bz_put_back(args->r, RSTRING_PTR(args->str), (size_t)RSTRING_LEN(args->str));
+    return Qnil;
+}
+
+/* Runs +body+ with a String that nothing changes while this waits */
+static VALUE bz_exclusive_str(VALUE obj, VALUE str, VALUE (*body)(VALUE)) {
+    struct bz_str_args args;
+
+    Check_Type(str, T_STRING);
+    args.r = bz_get_reader(obj);
+    args.str = str = rb_str_new_frozen(str);
+    bz_exclusive(obj, &args.r->shared, body, (VALUE)&args);
+    RB_GC_GUARD(str);
+    return Qnil;
+}
+
 /*
  * call-seq:
  *    ungetc(byte)
@@ -679,13 +743,8 @@ VALUE bz_reader_read(int argc, VALUE *argv, VALUE obj) {
  */
 static VALUE bz_reader_ungetc(VALUE obj, VALUE a) {
     char c = (char)NUM2INT(a);
-    struct bz_reader *r = bz_get_reader(obj);
 
-    if (r->state == BZ_FRESH) {
-        bz_raise(BZ_SEQUENCE_ERROR);
-    }
-    bz_put_back(r, &c, 1);
-    return Qnil;
+    return bz_exclusive_str(obj, rb_str_new(&c, 1), bz_put_back_body);
 }
 
 /*
@@ -711,16 +770,7 @@ static VALUE bz_reader_ungetc(VALUE obj, VALUE a) {
  * @return [nil] always
  */
 static VALUE bz_reader_ungets(VALUE obj, VALUE a) {
-    struct bz_reader *r;
-
-    Check_Type(a, T_STRING);
-    r = bz_get_reader(obj);
-    if (r->state == BZ_FRESH) {
-        bz_raise(BZ_SEQUENCE_ERROR);
-    }
-    bz_put_back(r, RSTRING_PTR(a), (size_t)RSTRING_LEN(a));
-    RB_GC_GUARD(a);
-    return Qnil;
+    return bz_exclusive_str(obj, a, bz_put_back_body);
 }
 
 /*
@@ -884,9 +934,17 @@ static VALUE bz_reader_each_byte(VALUE obj) {
     return obj;
 }
 
-static VALUE bz_settle_body(VALUE arg) {
-    bz_reader_settle((struct bz_reader *)arg);
-    return Qnil;
+static VALUE bz_unused_body(VALUE arg) {
+    struct bz_reader *r = (struct bz_reader *)arg;
+    VALUE res;
+
+    bz_reader_settle(r);
+    if (r->state != BZ_DONE) {
+        return Qnil;
+    }
+    res = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
+    r->in_off = (size_t)RSTRING_LEN(r->in);
+    return res;
 }
 
 /*
@@ -898,16 +956,19 @@ static VALUE bz_settle_body(VALUE arg) {
  */
 static VALUE bz_reader_unused(VALUE obj) {
     struct bz_reader *r = bz_get_reader(obj);
-    VALUE res;
 
-    bz_exclusive(obj, &r->busy, bz_settle_body, (VALUE)r);
-    if (r->state != BZ_DONE) {
-        return Qnil;
-    }
-    res = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
-    r->in_off = (size_t)RSTRING_LEN(r->in);
-    RB_GC_GUARD(obj);
-    return res;
+    return bz_exclusive(obj, &r->shared, bz_unused_body, (VALUE)r);
+}
+
+static VALUE bz_set_unused_body(VALUE arg) {
+    struct bz_str_args *args = (struct bz_str_args *)arg;
+    struct bz_reader *r = args->r;
+    VALUE in = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
+
+    rb_str_cat(in, RSTRING_PTR(args->str), RSTRING_LEN(args->str));
+    r->in = rb_str_new_frozen(in);
+    r->in_off = 0;
+    return Qnil;
 }
 
 /*
@@ -920,17 +981,7 @@ static VALUE bz_reader_unused(VALUE obj) {
  * @param [String] str the compressed data
  */
 static VALUE bz_reader_set_unused(VALUE obj, VALUE a) {
-    struct bz_reader *r;
-    VALUE in;
-
-    Check_Type(a, T_STRING);
-    r = bz_get_reader(obj);
-    in = rb_str_new(RSTRING_PTR(r->in) + r->in_off, (long)bz_in_left(r));
-    rb_str_cat(in, RSTRING_PTR(a), RSTRING_LEN(a));
-    r->in = rb_str_new_frozen(in);
-    r->in_off = 0;
-    RB_GC_GUARD(a);
-    return Qnil;
+    return bz_exclusive_str(obj, a, bz_set_unused_body);
 }
 
 static VALUE bz_eof_body(VALUE arg) {
@@ -948,7 +999,7 @@ static VALUE bz_eof_body(VALUE arg) {
 static VALUE bz_reader_eof(VALUE obj) {
     struct bz_reader *r = bz_get_reader(obj);
 
-    return bz_exclusive(obj, &r->busy, bz_eof_body, (VALUE)r);
+    return bz_exclusive(obj, &r->shared, bz_eof_body, (VALUE)r);
 }
 
 /*
@@ -965,9 +1016,12 @@ static VALUE bz_reader_eoz(VALUE obj) {
 static VALUE bz_finish_body(VALUE arg) {
     struct bz_reader *r = (struct bz_reader *)arg;
 
-    do {
-        r->pos = r->len;
-    } while (bz_fill(r));
+    if (r->state != BZ_FRESH) {
+        do {
+            r->pos = r->len;
+        } while (bz_fill(r));
+        bz_reader_release(r);
+    }
     return Qnil;
 }
 
@@ -980,11 +1034,7 @@ static VALUE bz_finish_body(VALUE arg) {
 static VALUE bz_reader_finish(VALUE obj) {
     struct bz_reader *r = bz_get_reader(obj);
 
-    if (r->state != BZ_FRESH) {
-        bz_exclusive(obj, &r->busy, bz_finish_body, (VALUE)r);
-        bz_reader_release(r);
-    }
-    return Qnil;
+    return bz_exclusive(obj, &r->shared, bz_finish_body, (VALUE)r);
 }
 
 struct foreach_arg {
@@ -1013,7 +1063,7 @@ static VALUE bz_with_file(int argc, VALUE *argv, VALUE klass, VALUE (*body)(VALU
     args.argc = argc - 1;
     args.argv = argv + 1;
     args.reader = bz_reader_open_file(1, argv, klass);
-    return rb_ensure(body, (VALUE)&args, bz_reader_close_if_open, args.reader);
+    return rb_ensure(body, (VALUE)&args, bz_reader_close, args.reader);
 }
 
 /*

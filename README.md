@@ -27,6 +27,7 @@ require 'bzip2'
 # Quick shortcuts
 data = Bzip2.compress 'string'
 Bzip2.uncompress data
+Bzip2.compress data, level: 1 # 1 uses the least memory, 9 (the default) usually gives the smallest result
 
 # Creating a bz2 compressed file
 io = File.open('file', 'wb')
@@ -48,6 +49,7 @@ reader.read # => 'data3data4'
 reader.readline # => raises Bzip2::EOZError
 
 Bzip2::Reader.open('file'){ |f| puts f.read }
+Bzip2::Reader.open('file', small: true){ |f| puts f.read } # slower, uses less memory
 ```
 
 ## Development

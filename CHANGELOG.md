@@ -15,7 +15,13 @@
 * Bzip2::Reader#close! and Bzip2::Writer#close! close the underlying IO
 * Closing a Bzip2::Writer without writing to it gives a valid, empty bz2 file
 * Bzip2::Writer raises after a failed write, instead of leaving a gap in the data
-* Using a reader or writer from two threads at once raises an IOError
+* Other Ruby threads run while a lot of data is compressed or decompressed, so several threads can do it at once
+* Threads can share a reader or writer, and wait for each other. An IO that uses the reader or writer it belongs to raises
+  an IOError. As with Zlib's streams, most uses raise a ThreadError in a signal handler
+* Closing a reader or writer again does nothing and returns nil
+* Take options by name: `Bzip2::Reader.new(io, small: true)`, `Bzip2::Writer.new(io, level: 9, work: 30)` and
+  `Bzip2.compress(data, level: 1)`. Passing them by position still works for readers and writers
+* Bzip2::Writer collects small writes, up to 1 MB, before it compresses them
 * Add Bzip2::Reader#pos and #tell, which Gem::Package::TarReader needs
 * Bzip2::Reader#gets, #readline, #readlines, #each and the class methods take a limit and `chomp: true`, and #read takes a
   buffer, as in IO. This makes IO.copy_stream and CSV work with a reader

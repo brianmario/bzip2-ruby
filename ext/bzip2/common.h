@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ruby.h>
 #include <ruby/io.h>
+#include <ruby/thread.h>
 #include <bzlib.h>
 
 /* The underlying IO was opened by this object, so it also closes it */
@@ -21,10 +22,23 @@ extern VALUE bz_eError, bz_eEOZError;
 extern ID id_new, id_write, id_open, id_flush, id_read;
 extern ID id_closed, id_close, id_str, id_pid;
 
+/* What readers and writers need to be used by one thread at a time */
+struct bz_shared {
+    VALUE io;          /* nil if closed */
+    VALUE mutex;
+    int busy;
+};
+
+VALUE bz_not_busy(VALUE arg);
+void bz_check_open(const struct bz_shared *shared);
 void *bz_malloc(void *opaque, int m, int n);
 void bz_free(void *opaque, void *p);
 NORETURN(void bz_raise(int err));
-VALUE bz_exclusive(VALUE obj, int *busy, VALUE (*body)(VALUE), VALUE arg);
+int bz_get_options(int *argc, VALUE *argv, int n, const ID *names, VALUE *values);
+VALUE bz_new_with_file(VALUE klass, int argc, VALUE *argv);
+int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, int release);
+VALUE bz_exclusive(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);
+VALUE bz_exclusive_close(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg);
 int bz_io_closed(VALUE io);
 VALUE bz_io_close(VALUE io);
 

@@ -48,27 +48,141 @@ void bz_raise(int error) {
     rb_raise(exc, "%s", msg);
 }
 
-static VALUE bz_release(VALUE busy) {
-    *(int *)busy = 0;
-    return Qnil;
+/*
+ * Takes keyword arguments off the end of the others. Options that aren't given
+ * are nil. Returns whether there were any.
+ */
+int bz_get_options(int *argc, VALUE *argv, int n, const ID *names, VALUE *values) {
+    int i;
+
+    for (i = 0; i < n; i++) {
+        values[i] = Qnil;
+    }
+    if (!*argc || !RB_TYPE_P(argv[*argc - 1], T_HASH)) {
+        return 0;
+    }
+    /* This removes the keys it finds, and the caller may use the Hash again */
+    rb_get_kwargs(rb_obj_dup(argv[--*argc]), names, 0, n, values);
+    for (i = 0; i < n; i++) {
+        if (values[i] == Qundef) {
+            values[i] = Qnil;
+        }
+    }
+    return 1;
+}
+
+/* Calls +new+ from .open, which got the keyword arguments of +new+ as well */
+VALUE bz_new_with_file(VALUE klass, int argc, VALUE *argv) {
+#ifdef HAVE_RB_FUNCALLV_KW
+    return rb_funcallv_kw(klass, id_new, argc, argv,
+        RB_TYPE_P(argv[argc - 1], T_HASH) ? RB_PASS_KEYWORDS : RB_NO_KEYWORDS);
+#else
+    return rb_funcallv(klass, id_new, argc, argv);
+#endif
+}
+
+struct bz_step {
+    int (*step)(bz_stream *, int);
+    bz_stream *bzs;
+    int action, done, res;
+};
+
+static void *bz_run_step(void *ptr) {
+    struct bz_step *s = ptr;
+
+    s->res = s->step(s->bzs, s->action);
+    s->done = 1;
+    return NULL;
 }
 
 /*
- * Runs +body+ while nothing else can use the same reader or writer. The
- * underlying IO is called in the middle of reading and writing, and it can
- * switch threads or call back into the same object. +obj+ owns the memory that
- * +busy+ and +arg+ point to, and is kept alive until this returns.
+ * Runs one step of libbz2, and lets other threads run Ruby code meanwhile if
+ * +release+ is set. That's only worth it for a lot of data, because getting
+ * back to Ruby can take as long as another thread's whole time slice.
+ *
+ * The caller's streams and buffers are safe, since they're in bz_exclusive. This
+ * can raise before the step, but never after it: its results would be lost.
  */
-VALUE bz_exclusive(VALUE obj, int *busy, VALUE (*body)(VALUE), VALUE arg) {
-    VALUE res;
+int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, int release) {
+    struct bz_step s = { step, bzs, action, 0, 0 };
 
-    if (*busy) {
-        rb_raise(rb_eIOError, "stream is already in use, by another thread or by its own IO");
+    if (release) {
+        /* Does nothing if there's a signal, or an exception from another thread */
+        rb_thread_call_without_gvl2(bz_run_step, &s, NULL, NULL);
     }
-    *busy = 1;
-    res = rb_ensure(body, arg, bz_release, (VALUE)busy);
+    if (!s.done) {
+        rb_thread_check_ints();
+        bz_run_step(&s);
+    }
+    return s.res;
+}
+
+void bz_check_open(const struct bz_shared *shared) {
+    if (NIL_P(shared->io)) {
+        rb_raise(rb_eIOError, "closed IO");
+    }
+}
+
+struct bz_exclusive_args {
+    struct bz_shared *shared;
+    VALUE (*body)(VALUE);
+    VALUE arg;
+    int closing;
+};
+
+VALUE bz_not_busy(VALUE arg) {
+    ((struct bz_shared *)arg)->busy = 0;
+    return Qnil;
+}
+
+static VALUE bz_exclusive_body(VALUE arg) {
+    struct bz_exclusive_args *args = (struct bz_exclusive_args *)arg;
+
+    /* Another thread may have closed it while this one was waiting */
+    if (args->closing && NIL_P(args->shared->io)) {
+        return Qnil;
+    }
+    bz_check_open(args->shared);
+    if (args->shared->busy) {
+        /* Forked in the middle of another thread's use, so it's in no usable state */
+        rb_raise(rb_eIOError, "stream was in use by another thread when this process was forked");
+    }
+    args->shared->busy = 1;
+    return rb_ensure(args->body, args->arg, bz_not_busy, (VALUE)args->shared);
+}
+
+static VALUE bz_synchronize(VALUE obj, struct bz_exclusive_args *args) {
+    VALUE mutex = args->shared->mutex, res;
+
+    if (NIL_P(mutex)) {
+        rb_raise(rb_eIOError, "uninitialized stream");
+    }
+    if (RTEST(rb_mutex_locked_p(mutex)) && RTEST(rb_funcall(mutex, rb_intern("owned?"), 0))) {
+        rb_raise(rb_eIOError, "stream is already in use, by its own IO");
+    }
+    res = rb_mutex_synchronize(mutex, bz_exclusive_body, (VALUE)args);
     RB_GC_GUARD(obj);
     return res;
+}
+
+/*
+ * Runs +body+ while no other thread can use the same reader or writer. Other
+ * threads get to run while the underlying IO is called, and while a lot of data
+ * is processed, and they wait here. +obj+ owns the memory that +shared+ and
+ * +arg+ point to, and is kept alive until this returns.
+ */
+VALUE bz_exclusive(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg) {
+    struct bz_exclusive_args args = { shared, body, arg, 0 };
+
+    bz_check_open(shared);
+    return bz_synchronize(obj, &args);
+}
+
+/* The same, but does nothing if it's closed already */
+VALUE bz_exclusive_close(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg) {
+    struct bz_exclusive_args args = { shared, body, arg, 1 };
+
+    return NIL_P(shared->io) ? Qnil : bz_synchronize(obj, &args);
 }
 
 int bz_io_closed(VALUE io) {

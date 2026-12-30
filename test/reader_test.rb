@@ -485,11 +485,28 @@ class ReaderTest < Bzip2Test
     assert_equal [%w[a b], ["1", "2\n3"]], CSV.new(Bzip2::Reader.new(bzip2("a,b\r\n1,\"2\n3\"\r\n"))).read
   end
 
+  def test_named_options
+    data = noise(100_000)
+    assert_equal data, Bzip2::Reader.new(bzip2(data), small: true).read
+    File.binwrite(@file, bzip2(data))
+    assert_equal data, Bzip2::Reader.open(@file, small: true, &:read)
+    assert_raises(ArgumentError) { Bzip2::Reader.new(bzip2(data), smal: true) }
+
+    subclass = Class.new(Bzip2::Reader) do
+      attr_reader :given
+      def initialize(io, small: false)
+        super
+        @given = small
+      end
+    end
+    assert_equal :given, subclass.open(@file, small: :given, &:given)
+  end
+
   def test_isnt_slowed_down_by_a_mode
     # A true second argument means to use less memory, at half the speed
     require 'objspace'
-    sizes = ["rb", false, true].map do |small|
-      Bzip2::Reader.open(@file, small) do |reader|
+    sizes = ["rb", false, true, { small: true }].map do |small|
+      Bzip2::Reader.open(@file, *(small unless small.is_a?(Hash)), **(small.is_a?(Hash) ? small : {})) do |reader|
         reader.unused = bzip2(noise(100_000))
         reader.read(1)
         ObjectSpace.memsize_of(reader)
@@ -497,6 +514,7 @@ class ReaderTest < Bzip2Test
     end
     assert_equal sizes[1], sizes[0]
     assert_operator sizes[2], :<, sizes[1]
+    assert_equal sizes[2], sizes[3]
   end
 
   def test_reads_bytes_under_ios_names
@@ -577,6 +595,16 @@ class ReaderTest < Bzip2Test
   end
 
   # closing
+  def test_closing_twice_does_nothing
+    File.open(@file, "rb") do |io|
+      reader = Bzip2::Reader.new(io)
+      assert_same io, reader.close
+      assert_nil reader.close
+      assert_nil reader.close!
+      refute_predicate io, :closed?
+    end
+  end
+
   def test_returns_the_io_and_leaves_it_open
     File.open(@file, "rb") do |io|
       assert_same io, Bzip2::Reader.new(io).close
@@ -596,7 +624,7 @@ class ReaderTest < Bzip2Test
     reader = Bzip2::Reader.new(bzip2("abc"))
     reader.read(1)
     reader.close
-    [[:read], [:gets], [:getc], [:eof?], [:close], [:finish], [:unused], [:ungetc, 1], [:pos]].each do |call|
+    [[:read], [:gets], [:getc], [:eof?], [:finish], [:unused], [:ungetc, 1], [:pos]].each do |call|
       assert_match(/\Aclosed IO\z/, assert_raises(IOError) { reader.send(*call) }.message)
     end
   end

@@ -10,20 +10,24 @@ ID id_closed, id_close, id_str, id_pid;
 
 /*
  * call-seq:
- *   compress(str)
+ *   compress(str, level: 9, work: 0)
  *
  * Shortcut for compressing just a string.
  *
  *    Bzip2.uncompress Bzip2.compress('data') # => 'data'
  *
  * @param [String] str the string to compress
+ * @param [Integer] level the block size, from 1 (100 kB) to 9 (900 kB). Larger
+ *    blocks compress better, and use more memory
+ * @param [Integer] work see Bzip2::Writer#initialize
  * @return [String] +str+ compressed with bz2
  */
-static VALUE bz_compress(VALUE self, VALUE str) {
-    VALUE writer;
+static VALUE bz_compress(int argc, VALUE *argv, VALUE self) {
+    VALUE str, options, writer;
 
+    rb_scan_args(argc, argv, "1:", &str, &options);
     StringValue(str);
-    writer = rb_class_new_instance(0, 0, bz_cWriter);
+    writer = rb_class_new_instance(NIL_P(options) ? 0 : 1, &options, bz_cWriter);
     bz_writer_write_str(writer, str);
     return bz_writer_close(writer);
 }
@@ -61,8 +65,8 @@ void Init_bzip2(void) {
     bz_eError    = rb_define_class_under(bz_mBzip2, "Error", rb_eIOError);
     bz_eEOZError = rb_define_class_under(bz_mBzip2, "EOZError", bz_eError);
 
-    rb_define_singleton_method(bz_mBzip2, "compress",   bz_compress,    1);
-    rb_define_singleton_method(bz_mBzip2, "bzip2",      bz_compress,    1);
+    rb_define_singleton_method(bz_mBzip2, "compress",   bz_compress,   -1);
+    rb_define_singleton_method(bz_mBzip2, "bzip2",      bz_compress,   -1);
     rb_define_singleton_method(bz_mBzip2, "uncompress", bz_uncompress,  1);
     rb_define_singleton_method(bz_mBzip2, "decompress", bz_uncompress,  1);
     rb_define_singleton_method(bz_mBzip2, "bunzip2",    bz_uncompress,  1);
