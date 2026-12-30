@@ -71,7 +71,7 @@ int bz_get_options(int *argc, VALUE *argv, int n, const ID *names, VALUE *values
     return 1;
 }
 
-/* Calls +new+ from .open, which got the keyword arguments of +new+ as well */
+/* Calls `new` from .open, which got the keyword arguments of `new` as well */
 VALUE bz_new_with_file(VALUE klass, int argc, VALUE *argv) {
 #ifdef HAVE_RB_FUNCALLV_KW
     return rb_funcallv_kw(klass, id_new, argc, argv,
@@ -163,13 +163,13 @@ static int bz_can_offload(void) {
 #endif
 
 /*
- * Runs one step of libbz2, and lets others run Ruby code meanwhile if +release+
+ * Runs one step of libbz2, and lets others run Ruby code meanwhile if `release`
  * says so. That's only worth it for a lot of data, because getting back to Ruby
  * can take as long as another thread's whole time slice.
  *
  * The caller's streams and buffers are safe, since they're in bz_exclusive. This
  * can raise before the step, but never after it: its results would be lost. If
- * +raised+ is set, the caller has to use the results and then call rb_jump_tag.
+ * `raised` is set, the caller has to use the results and then call rb_jump_tag.
  */
 int bz_run(int (*step)(bz_stream *, int), bz_stream *bzs, int action, enum bz_release release, int *raised) {
     struct bz_step s = { step, bzs, action, 0, 0 };
@@ -298,10 +298,10 @@ static VALUE bz_synchronize(VALUE obj, struct bz_exclusive_args *args) {
 }
 
 /*
- * Runs +body+ while no other thread can use the same reader or writer. Other
+ * Runs `body` while no other thread can use the same reader or writer. Other
  * threads get to run while the underlying IO is called, and while a lot of data
- * is processed, and they wait here. +obj+ owns the memory that +shared+ and
- * +arg+ point to, and is kept alive until this returns.
+ * is processed, and they wait here. `obj` owns the memory that `shared` and
+ * `arg` point to, and is kept alive until this returns.
  */
 VALUE bz_exclusive(VALUE obj, struct bz_shared *shared, VALUE (*body)(VALUE), VALUE arg) {
     struct bz_exclusive_args args = { shared, body, arg, 0 };

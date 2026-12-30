@@ -19,8 +19,10 @@ Gem::Specification.new do |s|
 
   s.required_ruby_version = '>= 2.6.0'
   s.extensions    = ['ext/bzip2/extconf.rb']
-  s.files         = `git ls-files -- *.md COPYING BSDL .yardopts ext lib`.split("\n")
+  s.files         = `git ls-files -- *.md .yardopts ext lib`.split("\n")
   s.require_paths = ['lib']
+  s.extra_rdoc_files = `git ls-files -- *.md`.split("\n")
+  s.rdoc_options  = ['--markup', 'markdown', '--main', 'README.md']
 
   # tests
   s.add_development_dependency 'csv'

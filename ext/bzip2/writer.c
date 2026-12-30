@@ -20,7 +20,7 @@ struct bz_stream_out {
     VALUE pid, ractor;
     int blocks, work, flags;
     int active, failed, used, finalizing;
-    char *in;                     /* collected input, not compressed from +in_off+ on */
+    char *in;                     /* collected input, not compressed from `in_off` on */
     size_t in_off, in_len, in_cap;
     char *buf;                    /* compressed output */
     size_t buf_size;
@@ -171,7 +171,7 @@ static int bz_out_compress(struct bz_stream_out *out, int action, int release) {
     return err;
 }
 
-/* Compresses +len+ bytes, from +off+ on, and moves +off+ along */
+/* Compresses `len` bytes, from `off` on, and moves `off` along */
 static void bz_out_feed(struct bz_stream_out *out, const char *ptr, size_t len, size_t *off) {
     while (*off < len) {
         size_t chunk = len - *off > BZ_RB_CHUNK ? BZ_RB_CHUNK : len - *off;
@@ -251,7 +251,7 @@ static VALUE bz_out_close(VALUE arg) {
     return res;
 }
 
-/* The finalizer. +self+ is a StreamOut, the writer is gone already. */
+/* The finalizer. `self` is a StreamOut, the writer is gone already. */
 static VALUE bz_out_finalize(VALUE self, VALUE object_id) {
     struct bz_stream_out *out;
 
@@ -288,13 +288,13 @@ static VALUE bz_out_finalize(VALUE self, VALUE object_id) {
  * Otherwise, the actual compressed data is returned. Closing it again does
  * nothing, and returns nil
  *
- *    writer = Bzip2::Writer.new File.open('path', 'wb')
- *    writer << 'a'
- *    writer.close # => #<File:path>
+ *     writer = Bzip2::Writer.new File.open('path', 'wb')
+ *     writer << 'a'
+ *     writer.close # => #<File:path>
  *
- *    writer = Bzip2::Writer.new
- *    writer << 'a'
- *    writer.close # => "BZh91AY&SY...
+ *     writer = Bzip2::Writer.new
+ *     writer << 'a'
+ *     writer.close # => "BZh91AY&SY...
  */
 VALUE bz_writer_close(VALUE obj) {
     struct bz_stream_out *out = bz_get_out(obj);
@@ -320,7 +320,7 @@ static VALUE bz_writer_close_bang(VALUE obj) {
 /*
  * Tests whether this writer is closed
  *
- * @return [Boolean] +true+ if the writer is closed or +false+ otherwise
+ * @return [Boolean] `true` if the writer is closed or `false` otherwise
  */
 static VALUE bz_writer_closed(VALUE obj) {
     return NIL_P(bz_get_out(obj)->shared.io) ? Qtrue : Qfalse;
@@ -350,7 +350,7 @@ static VALUE bz_writer_s_alloc(VALUE klass) {
 
 /*
  * Ends the compressed stream and writes all of it to the underlying IO. Data
- * written after this starts another stream, which Bzip2::Reader and the +bzip2+
+ * written after this starts another stream, which Bzip2::Reader and the `bzip2`
  * command read as a continuation of the first.
  *
  * If this writer was constructed with no underlying io object, the compressed
@@ -378,15 +378,15 @@ static VALUE bz_writer_flush(VALUE obj) {
  *
  * If a block is given, the created Bzip2::Writer instance is yielded to the
  * block and will be closed when the block completes. It is guaranteed via
- * +ensure+ that the writer is closed
+ * `ensure` that the writer is closed
  *
  * If a block is not given, a Bzip2::Writer instance will be returned
  *
- *    Bzip2::Writer.open('file') { |f| f << data }
+ *     Bzip2::Writer.open('file') { |f| f << data }
  *
- *    writer = Bzip2::Writer.open('file')
- *    writer << data
- *    writer.close
+ *     writer = Bzip2::Writer.open('file')
+ *     writer << data
+ *     writer.close
  *
  * @return [Bzip2::Writer, nil]
  */
@@ -419,20 +419,20 @@ static VALUE bz_writer_s_open(int argc, VALUE *argv, VALUE klass) {
  *    initialize(io = nil, level: 9, work: 0)
  *
  * Creates a new Bzip2::Writer for compressing a stream of data. An optional
- * io object (something responding to +write+) can be supplied which data
+ * io object (something responding to `write`) can be supplied which data
  * will be written to.
  *
  * If nothing is given, the Bzip2::Writer#flush method can be called to retrieve
  * the compressed stream so far.
  *
- *    writer = Bzip2::Writer.new File.open('files.bz2', 'wb')
- *    writer << 'a'
- *    writer << 'b'
- *    writer.close
+ *     writer = Bzip2::Writer.new File.open('files.bz2', 'wb')
+ *     writer << 'a'
+ *     writer << 'b'
+ *     writer.close
  *
- *    writer = Bzip2::Writer.new
- *    writer << 'abcde'
- *    writer.flush # => 'abcde' compressed
+ *     writer = Bzip2::Writer.new
+ *     writer << 'abcde'
+ *     writer.flush # => 'abcde' compressed
  *
  * Always close the writer, and do it before closing the io. A writer which is
  * never closed ends its stream when it's garbage collected or when Ruby exits,
@@ -556,6 +556,7 @@ VALUE bz_writer_write_str(VALUE obj, VALUE str) {
 /*
  * call-seq:
  *    write(data, ...)
+ *
  * Actually writes some data into this stream.
  *
  * @param [String] data the data to write

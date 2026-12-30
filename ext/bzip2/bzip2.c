@@ -14,13 +14,13 @@ ID id_closed, id_close, id_str, id_pid;
  *
  * Shortcut for compressing just a string.
  *
- *    Bzip2.uncompress Bzip2.compress('data') # => 'data'
+ *     Bzip2.uncompress Bzip2.compress('data') # => 'data'
  *
  * @param [String] str the string to compress
  * @param [Integer] level the block size, from 1 (100 kB) to 9 (900 kB). Larger
  *    blocks compress better, and use more memory
  * @param [Integer] work see Bzip2::Writer#initialize
- * @return [String] +str+ compressed with bz2
+ * @return [String] `str` compressed with bz2
  */
 static VALUE bz_compress(int argc, VALUE *argv, VALUE self) {
     VALUE str, options, writer;
@@ -35,13 +35,14 @@ static VALUE bz_compress(int argc, VALUE *argv, VALUE self) {
 /*
  * call-seq:
  *    uncompress(data)
+ *
  * Decompress a string of bz2 compressed data.
  *
- *    Bzip2.uncompress Bzip2.compress('asdf') # => 'asdf'
+ *     Bzip2.uncompress Bzip2.compress('asdf') # => 'asdf'
  *
  * @param [String] data bz2 compressed data
- * @return [String] +data+ as uncompressed bz2 data
- * @raise [Bzip2::Error] if +data+ is not valid bz2 data
+ * @return [String] `data` as uncompressed bz2 data
+ * @raise [Bzip2::Error] if `data` is not valid bz2 data
  */
 static VALUE bz_uncompress(VALUE self, VALUE data) {
     StringValue(data);

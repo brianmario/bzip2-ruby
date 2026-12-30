@@ -15,7 +15,7 @@ enum bz_reader_state {
     BZ_RUNNING, /* in the middle of a compressed stream */
     BZ_BETWEEN, /* a stream ended, and what follows it hasn't been looked at */
     BZ_DONE,    /* no more streams */
-    BZ_FAILED   /* the data was invalid, +error+ says how */
+    BZ_FAILED   /* the data was invalid, `error` says how */
 };
 
 struct bz_reader {
@@ -23,7 +23,7 @@ struct bz_reader {
     bz_stream bzs;
     VALUE in;          /* compressed input, a String that nothing else changes */
     size_t in_off;     /* how much of it is used */
-    char *buf;         /* decompressed data, unread from +pos+ up to +len+ */
+    char *buf;         /* decompressed data, unread from `pos` up to `len` */
     size_t pos, len, cap;
     size_t fill;       /* how much room to make for the next step */
     LONG_LONG total;   /* bytes decompressed so far */
@@ -497,12 +497,12 @@ static VALUE bz_close_body(VALUE arg) {
 /*
  * Closes this reader to disallow further reads.
  *
- *    reader = Bzip2::Reader.new File.open('file', 'rb')
- *    reader.close
+ *     reader = Bzip2::Reader.new File.open('file', 'rb')
+ *     reader.close
  *
- *    reader.closed? # => true
+ *     reader.closed? # => true
  *
- * @return [File, nil] the io with which the reader was created, or +nil+ if
+ * @return [File, nil] the io with which the reader was created, or `nil` if
  *    the reader opened it, or is closed already
  */
 static VALUE bz_reader_close(VALUE obj) {
@@ -536,7 +536,7 @@ static VALUE bz_reader_close_bang(VALUE obj) {
 /*
  * Tests whether this reader has be closed.
  *
- * @return [Boolean] +true+ if it is or +false+ otherwise.
+ * @return [Boolean] `true` if it is or `false` otherwise.
  */
 static VALUE bz_reader_closed(VALUE obj) {
     return NIL_P(bz_get_any_reader(obj)->shared.io) ? Qtrue : Qfalse;
@@ -576,15 +576,15 @@ static VALUE bz_reader_open_file(int argc, VALUE *argv, VALUE klass) {
  *
  * If a block is given, the created Bzip2::Reader instance is yielded to the
  * block and will be closed when the block completes. It is guaranteed via
- * +ensure+ that the reader is closed
+ * `ensure` that the reader is closed
  *
  * If a block is not given, a Bzip2::Reader instance will be returned
  *
- *    Bzip2::Reader.open('file') { |f| puts f.gets }
+ *     Bzip2::Reader.open('file') { |f| puts f.gets }
  *
- *    reader = Bzip2::Reader.open('file')
- *    puts reader.gets
- *    reader.close
+ *     reader = Bzip2::Reader.open('file')
+ *     puts reader.gets
+ *     reader.close
  *
  * @return [Bzip2::Reader, nil]
  */
@@ -667,10 +667,10 @@ static VALUE bz_reader_init(int argc, VALUE *argv, VALUE obj) {
  *
  * Read decompressed data from the stream.
  *
- *    Bzip2::Reader.new(Bzip2.compress('ab')).read    # => "ab"
- *    Bzip2::Reader.new(Bzip2.compress('ab')).read(1) # => "a"
+ *     Bzip2::Reader.new(Bzip2.compress('ab')).read    # => "ab"
+ *     Bzip2::Reader.new(Bzip2.compress('ab')).read(1) # => "a"
  *
- * @return [String, nil] the decompressed data read or +nil+ if eoz has been
+ * @return [String, nil] the decompressed data read or `nil` if eoz has been
  *    reached
  * @param [Integer] len the number of decompressed bytes which should be read.
  *    If nothing is specified, the entire stream is read
@@ -712,7 +712,7 @@ static VALUE bz_put_back_body(VALUE arg) {
     return Qnil;
 }
 
-/* Runs +body+ with a String that nothing changes while this waits */
+/* Runs `body` with a String that nothing changes while this waits */
 static VALUE bz_exclusive_str(VALUE obj, VALUE str, VALUE (*body)(VALUE)) {
     struct bz_str_args args;
 
@@ -732,16 +732,16 @@ static VALUE bz_exclusive_str(VALUE obj, VALUE str, VALUE (*body)(VALUE)) {
  * the given character into that position. The next read will return the given
  * character as the first one read
  *
- *    reader = Bzip2::Reader.new Bzip2.compress('abc')
- *    reader.getc         # => 97
- *    reader.ungetc 97    # => nil
- *    reader.getc         # => 97
- *    reader.ungetc 42    # => nil
- *    reader.getc         # => 42
- *    reader.getc         # => 98
- *    reader.getc         # => 99
- *    reader.ungetc 100   # => nil
- *    reader.getc         # => 100
+ *     reader = Bzip2::Reader.new Bzip2.compress('abc')
+ *     reader.getc         # => 97
+ *     reader.ungetc 97    # => nil
+ *     reader.getc         # => 97
+ *     reader.ungetc 42    # => nil
+ *     reader.getc         # => 42
+ *     reader.getc         # => 98
+ *     reader.getc         # => 99
+ *     reader.ungetc 100   # => nil
+ *     reader.getc         # => 100
  *
  * @param [Integer] byte the byte to 'unget'
  * @return [nil] always
@@ -764,12 +764,12 @@ static VALUE bz_reader_ungetc(VALUE obj, VALUE a) {
  * the same thing, and the next read line/data will start from the beginning
  * of the given data and the continue on with the rest of the stream.
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.gets           # => "a\n"
- *    reader.ungets "a\n"   # => nil
- *    reader.gets           # => "a\n"
- *    reader.ungets "foo"   # => nil
- *    reader.gets           # => "foob"
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.gets           # => "a\n"
+ *     reader.ungets "a\n"   # => nil
+ *     reader.gets           # => "a\n"
+ *     reader.ungets "foo"   # => nil
+ *     reader.gets           # => "foob"
  *
  * @param [String] str the string to insert back into the stream
  * @return [nil] always
@@ -781,12 +781,12 @@ static VALUE bz_reader_ungets(VALUE obj, VALUE a) {
 /*
  * Reads one character from the stream, returning the byte read.
  *
- *    reader = Bzip2::Reader.new Bzip2.compress('ab')
- *    reader.getc # => 97
- *    reader.getc # => 98
- *    reader.getc # => nil
+ *     reader = Bzip2::Reader.new Bzip2.compress('ab')
+ *     reader.getc # => 97
+ *     reader.getc # => 98
+ *     reader.getc # => nil
  *
- * @return [Integer, nil] the byte value of the character read or +nil+ if eoz
+ * @return [Integer, nil] the byte value of the character read or `nil` if eoz
  *    has been reached
  */
 static VALUE bz_reader_getc(VALUE obj) {
@@ -822,10 +822,10 @@ static VALUE bz_reader_readchar(VALUE obj) {
  * Reads a line from the stream until the separator is reached. This does not
  * throw an exception, but rather returns nil if an eoz/eof error occurs
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.gets # => "a\n"
- *    reader.gets # => "b"
- *    reader.gets # => nil
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.gets # => "a\n"
+ *     reader.gets # => "b"
+ *     reader.gets # => nil
  *
  * @return [String, nil] the read data or nil if eoz has been reached
  * @see Bzip2::Reader#readline
@@ -846,10 +846,10 @@ static VALUE bz_reader_gets_m(int argc, VALUE *argv, VALUE obj) {
  *
  * Reads one line from the stream and returns it (including the separator)
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.readline # => "a\n"
- *    reader.readline # => "b"
- *    reader.readline # => raises Bzip2::EOZError
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.readline # => "a\n"
+ *     reader.readline # => "b"
+ *     reader.readline # => raises Bzip2::EOZError
  *
  *
  * @param [String] sep the newline separator character
@@ -917,15 +917,15 @@ static VALUE bz_reader_each_line(int argc, VALUE *argv, VALUE obj) {
  *
  * Iterates over the decompressed bytes of the file.
  *
- *    Bzip2::Writer.open('file'){ |f| f << 'asdf' }
- *    reader = Bzip2::Reader.new File.open('file', 'rb')
- *    reader.each_byte{ |b| puts "#{b} #{b.chr}" }
+ *     Bzip2::Writer.open('file'){ |f| f << 'asdf' }
+ *     reader = Bzip2::Reader.new File.open('file', 'rb')
+ *     reader.each_byte{ |b| puts "#{b} #{b.chr}" }
  *
- *    # Output:
- *    # 97 a
- *    # 115 s
- *    # 100 d
- *    # 102 f
+ *     # Output:
+ *     # 97 a
+ *     # 115 s
+ *     # 100 d
+ *     # 102 f
  *
  * @yieldparam [Integer] byte the decompressed bytes of the file
  */
@@ -956,7 +956,7 @@ static VALUE bz_unused_body(VALUE arg) {
  * Returns the input that follows the compressed data, if there is any and it
  * isn't compressed data as well. It's only returned once.
  *
- * @return [String, nil] the input which wasn't used, or +nil+ if the end of the
+ * @return [String, nil] the input which wasn't used, or `nil` if the end of the
  *    compressed data hasn't been reached
  */
 static VALUE bz_reader_unused(VALUE obj) {
@@ -999,7 +999,7 @@ static VALUE bz_eof_body(VALUE arg) {
  * Test whether all of the data has been read. Like IO#eof?, this reads ahead if
  * it has to.
  *
- * @return [Boolean] +true+ if there is nothing more to read or +false+ otherwise
+ * @return [Boolean] `true` if there is nothing more to read or `false` otherwise
  */
 static VALUE bz_reader_eof(VALUE obj) {
     struct bz_reader *r = bz_get_reader(obj);
@@ -1011,8 +1011,8 @@ static VALUE bz_reader_eof(VALUE obj) {
  * Test whether the end of the bzip stream has been reached. This is the same as
  * Bzip2::Reader#eof?, except before the first read.
  *
- * @return [Boolean, nil] +true+ if the reader is at the end of the bz stream,
- *                   +false+ if it isn't, or +nil+ if nothing has been read yet
+ * @return [Boolean, nil] `true` if the reader is at the end of the bz stream,
+ *                   `false` if it isn't, or `nil` if nothing has been read yet
  */
 static VALUE bz_reader_eoz(VALUE obj) {
     return bz_get_reader(obj)->state == BZ_FRESH ? Qnil : bz_reader_eof(obj);
@@ -1077,15 +1077,15 @@ static VALUE bz_with_file(int argc, VALUE *argv, VALUE klass, VALUE (*body)(VALU
  *
  * Reads a bz2 compressed file and yields each line to the block
  *
- *    Bzip2::Writer.open('file'){ |f| f << "a\n" << "b\n" << "c\n\nd" }
- *    Bzip2::Reader.foreach('file'){ |l| p l }
+ *     Bzip2::Writer.open('file'){ |f| f << "a\n" << "b\n" << "c\n\nd" }
+ *     Bzip2::Reader.foreach('file'){ |l| p l }
  *
- *    # Output:
- *    # "a\n"
- *    # "b\n"
- *    # "c\n"
- *    # "\n"
- *    # "d"
+ *     # Output:
+ *     # "a\n"
+ *     # "b\n"
+ *     # "c\n"
+ *     # "\n"
+ *     # "d"
  *
  * @param [String] filename the path to the file to open
  * @yieldparam [String] each line of the file
@@ -1103,10 +1103,10 @@ static VALUE bz_reader_s_foreach(int argc, VALUE *argv, VALUE klass) {
  * returning an array of the lines of the file. A line is denoted by the
  * separator argument.
  *
- *    Bzip2::Writer.open('file'){ |f| f << "a\n" << "b\n" << "c\n\nd" }
+ *     Bzip2::Writer.open('file'){ |f| f << "a\n" << "b\n" << "c\n\nd" }
  *
- *    Bzip2::Reader.readlines('file')      # => ["a\n", "b\n", "c\n", "\n", "d"]
- *    Bzip2::Reader.readlines('file', 'c') # => ["a\nb\nc", "\n\nd"]
+ *     Bzip2::Reader.readlines('file')      # => ["a\n", "b\n", "c\n", "\n", "d"]
+ *     Bzip2::Reader.readlines('file', 'c') # => ["a\nb\nc", "\n\nd"]
  *
  * @param [String] filename the path to the file to read
  * @param [String] separator the character to denote a newline in the file
@@ -1122,12 +1122,12 @@ static VALUE bz_reader_s_readlines(int argc, VALUE *argv, VALUE klass) {
  * Returns the current line number that the stream is at. This number is based
  * on how many lines have been read, whichever separator was used
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.lineno     # => 0
- *    reader.readline   # => "a\n"
- *    reader.lineno     # => 1
- *    reader.readline   # => "b"
- *    reader.lineno     # => 2
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.lineno     # => 0
+ *     reader.readline   # => "a\n"
+ *     reader.lineno     # => 1
+ *     reader.readline   # => "b"
+ *     reader.lineno     # => 2
  *
  * @return [Integer] the current line number
  */
@@ -1141,13 +1141,13 @@ static VALUE bz_reader_lineno(VALUE obj) {
  *
  * Sets the internal line number count that this stream should be set at
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.lineno     # => 0
- *    reader.readline   # => "a\n"
- *    reader.lineno     # => 1
- *    reader.lineno = 0
- *    reader.readline   # => "b"
- *    reader.lineno     # => 1
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.lineno     # => 0
+ *     reader.readline   # => "a\n"
+ *     reader.lineno     # => 1
+ *     reader.lineno = 0
+ *     reader.readline   # => "b"
+ *     reader.lineno     # => 1
  *
  * @note This does not actually rewind or move the stream forward
  * @param [Integer] lineno the line number which the stream should consider
@@ -1164,9 +1164,9 @@ static VALUE bz_reader_set_lineno(VALUE obj, VALUE lineno) {
 /*
  * Returns the position in the decompressed data, in bytes
  *
- *    reader = Bzip2::Reader.new Bzip2.compress("a\nb")
- *    reader.gets # => "a\n"
- *    reader.pos  # => 2
+ *     reader = Bzip2::Reader.new Bzip2.compress("a\nb")
+ *     reader.gets # => "a\n"
+ *     reader.pos  # => 2
  *
  * @return [Integer] how many bytes have been read
  */

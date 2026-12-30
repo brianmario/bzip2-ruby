@@ -95,7 +95,7 @@ The [changelog](CHANGELOG.md) has the rest.
 
 ## Copying
 
-bzip2-ruby has the same license as Ruby. See [COPYING](COPYING) and [BSDL](BSDL). The original notice:
+bzip2-ruby has the same license as Ruby. See [COPYING](COPYING.md) and [BSDL](BSDL.md). The original notice:
 
 ```
 This extension module is copyrighted free software by Guy Decoux

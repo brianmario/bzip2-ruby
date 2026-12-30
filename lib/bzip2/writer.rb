@@ -32,9 +32,9 @@ module Bzip2
     # Append some data to this buffer, returning the buffer so this method can
     # be chained
     #
-    #   writer = Bzip2::Writer.new
-    #   writer << 'asdf' << 1 << obj << 'a'
-    #   writer.flush
+    #     writer = Bzip2::Writer.new
+    #     writer << 'asdf' << 1 << obj << 'a'
+    #     writer.flush
     #
     # @param [#to_s] data anything responding to #to_s
     # @see IO#<<
